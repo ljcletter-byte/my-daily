@@ -31,6 +31,7 @@ import {
   Upload,
   Wind,
   X,
+  Share2,
 } from 'lucide-react';
 import {
   applyRestoreMode,

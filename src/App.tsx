@@ -57,6 +57,14 @@ import {
   writeDatasetToIndexedDb,
 } from './storage';
 import {
+  getSavedSyncKey,
+  saveSyncKey,
+  isValidSyncKey,
+  pullCloudSnapshot,
+  pushCloudSnapshot,
+  subscribeCloudSnapshot,
+} from './cloudSync';
+import {
   GoalDifficulty,
   GoalRecord,
   JournalRecord,
@@ -190,6 +198,11 @@ export default function App() {
   const [backupPassphrase, setBackupPassphrase] = useState<string>('');
   const [awaitingRestorePassphrase, setAwaitingRestorePassphrase] = useState<string | null>(null);
   const [pendingRestore, setPendingRestore] = useState<PendingRestoreState | null>(null);
+  const [syncKey, setSyncKey] = useState<string>(() => getSavedSyncKey());
+  const [syncInput, setSyncInput] = useState<string>(() => getSavedSyncKey());
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'connected' | 'error'>('idle');
+  const isApplyingRemoteRef = useRef<boolean>(false);
+  const lastUploadedSignatureRef = useRef<string>('');
 
   const [notice, setNotice] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -294,6 +307,116 @@ export default function App() {
     },
     [],
   );
+
+  const mergeRemoteIntoLocal = useCallback(
+    async (remoteDataset: MyDailyDataset) => {
+      isApplyingRemoteRef.current = true;
+      try {
+        const merged = applyRestoreMode(dataset, remoteDataset, 'merge');
+        const synced = ensureTodayTasks(merged, getSeoulDateKey());
+        const sig = JSON.stringify({
+          goals: synced.goals,
+          tasksByDate: synced.tasksByDate,
+          journalsByDate: synced.journalsByDate,
+        });
+        lastUploadedSignatureRef.current = sig;
+        const writeRes = await writeDatasetToIndexedDb(synced);
+        if (writeRes.ok) {
+          setDataset(synced);
+          setSyncStatus('connected');
+        }
+      } finally {
+        window.setTimeout(() => {
+          isApplyingRemoteRef.current = false;
+        }, 350);
+      }
+    },
+    [dataset],
+  );
+
+  useEffect(() => {
+    if (isLoading) return;
+    if (!isValidSyncKey(syncKey)) {
+      setSyncStatus('idle');
+      return;
+    }
+
+    let active = true;
+    setSyncStatus('syncing');
+
+    pullCloudSnapshot(syncKey)
+      .then(async (remote) => {
+        if (!active) return;
+        if (remote && remote.dataset) {
+          await mergeRemoteIntoLocal(remote.dataset);
+        } else {
+          await pushCloudSnapshot(syncKey, dataset, '0.9.7');
+          if (active) setSyncStatus('connected');
+        }
+      })
+      .catch(() => {
+        if (active) setSyncStatus('error');
+      });
+
+    const unsubscribe = subscribeCloudSnapshot(
+      syncKey,
+      (remote) => {
+        if (active && remote && remote.dataset) {
+          mergeRemoteIntoLocal(remote.dataset);
+        }
+      },
+      (st) => {
+        if (!active) return;
+        if (st === 'connected') setSyncStatus('connected');
+        if (st === 'error') setSyncStatus('error');
+      },
+    );
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [isLoading, syncKey]);
+
+  useEffect(() => {
+    if (isLoading || !isValidSyncKey(syncKey) || isApplyingRemoteRef.current) return;
+    const signature = JSON.stringify({
+      goals: dataset.goals,
+      tasksByDate: dataset.tasksByDate,
+      journalsByDate: dataset.journalsByDate,
+    });
+    if (signature === lastUploadedSignatureRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      pushCloudSnapshot(syncKey, dataset, '0.9.7')
+        .then(() => {
+          lastUploadedSignatureRef.current = signature;
+          setSyncStatus('connected');
+        })
+        .catch(() => {
+          setSyncStatus('error');
+        });
+    }, 1100);
+
+    return () => window.clearTimeout(timer);
+  }, [isLoading, syncKey, dataset]);
+
+  const handleSaveSyncKey = () => {
+    const cleaned = saveSyncKey(syncInput);
+    setSyncInput(cleaned);
+    setSyncKey(cleaned);
+    if (!cleaned) {
+      setSyncStatus('idle');
+      setNotice('실시간 클라우드 연동을 해제했습니다.');
+      return;
+    }
+    if (!isValidSyncKey(cleaned)) {
+      setErrorBanner('동기화 키는 영문/숫자 6자 이상으로 입력해 주세요.');
+      return;
+    }
+    setErrorBanner(null);
+    setNotice('동기화 키가 저장되었습니다. 클라우드와 연결합니다.');
+  };
 
   const handleSelectTheme = (nextTheme: ThemeMode) => {
     const updatedSettings = { ...dataset.settings, theme: nextTheme };
@@ -2506,6 +2629,41 @@ export default function App() {
                         <span>{THEME_META[tKey].label}</span>
                       </button>
                     ))}
+                  </div>
+                </div>
+
+                <div className="backup-box">
+                  <div className="backup-head">
+                    <Share2 size={16} strokeWidth={1.8} />
+                    <strong>기기 간 실시간 연동</strong>
+                    <span className="tag-pill">
+                      {syncStatus === 'connected'
+                        ? '연동됨'
+                        : syncStatus === 'syncing'
+                          ? '동기화 중...'
+                          : syncStatus === 'error'
+                            ? '연결 확인 필요'
+                            : '미연결'}
+                    </span>
+                  </div>
+                  <p className="muted">
+                    여러 iPhone에서 같은 동기화 키(영문·숫자 6자 이상)를 입력하면 목표·할 일·노트가 실시간으로 병합·동기화됩니다.
+                  </p>
+                  <div className="inline-add-row">
+                    <input
+                      type="text"
+                      className="text-input"
+                      placeholder="예: mydaily_2026_key"
+                      value={syncInput}
+                      onChange={(e) => setSyncInput(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="primary-btn compact-btn"
+                      onClick={handleSaveSyncKey}
+                    >
+                      {syncKey ? '키 변경' : '연결'}
+                    </button>
                   </div>
                 </div>
 

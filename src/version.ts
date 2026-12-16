@@ -16,6 +16,17 @@ export function getSeoulDateKey(date: Date = new Date()): string {
   return `${year}-${month}-${day}`;
 }
 
+export function formatSeoulDisplayDate(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  const weekday = new Intl.DateTimeFormat('ko-KR', {
+    timeZone: 'Asia/Seoul',
+    weekday: 'short',
+  }).format(dt);
+  return `${y}. ${String(m).padStart(2, '0')}. ${String(d).padStart(2, '0')} (${weekday})`;
+}
+
 export function getSeoulTimestamp(date: Date = new Date()): string {
   return new Intl.DateTimeFormat('ko-KR', {
     timeZone: 'Asia/Seoul',

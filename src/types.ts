@@ -2,6 +2,8 @@ export type TabKey = 'today' | 'goals' | 'calendar' | 'summary';
 
 export type RoutineTone = 'ivory' | 'mint' | 'sky' | 'lavender' | 'sand';
 
+export type ThemePreset = 'ivory-lavender' | 'forest-calm' | 'warm-sand';
+
 export interface RoutineItem {
   id: string;
   title: string;
@@ -34,9 +36,10 @@ export interface GoalItem {
   id: string;
   category: string;
   title: string;
-  startDate: string;
-  endDate: string;
-  progress: number;
+  startDate: string; // YYYY-MM-DD
+  endDate: string;   // YYYY-MM-DD
+  progress: number;  // 0 ~ 100
+  createdAt?: number;
   updatedAt: number;
   deletedAt?: number | null;
 }
@@ -52,6 +55,7 @@ export interface MyDailyDataset {
   completions: DailyCompletionMap;
   notes: Record<string, DailyNote>;
   goals: GoalItem[];
+  theme?: ThemePreset;
   lastBackupAt?: string;
   lastSyncedAt?: string;
   updatedAt: number;

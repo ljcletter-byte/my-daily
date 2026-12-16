@@ -1,5 +1,5 @@
 export const APP_NAME = 'My Daily';
-export const APP_VERSION = 'v0.9.8';
+export const APP_VERSION = 'v0.9.9';
 export const BUILD_CHANNEL = 'GitHub Pages';
 
 export function getSeoulDateKey(date: Date = new Date()): string {
@@ -14,13 +14,6 @@ export function getSeoulDateKey(date: Date = new Date()): string {
   const month = parts.find((p) => p.type === 'month')?.value ?? '01';
   const day = parts.find((p) => p.type === 'day')?.value ?? '01';
   return `${year}-${month}-${day}`;
-}
-
-export function shiftSeoulDateKey(baseDateKey: string, deltaDays: number): string {
-  const [y, m, d] = baseDateKey.split('-').map(Number);
-  if (!y || !m || !d) return getSeoulDateKey();
-  const utcNoon = Date.UTC(y, m - 1, d, 12, 0, 0) + deltaDays * 86_400_000;
-  return getSeoulDateKey(new Date(utcNoon));
 }
 
 export function formatSeoulDisplayDate(dateKey: string): string {

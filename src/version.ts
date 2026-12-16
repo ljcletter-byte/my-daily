@@ -16,6 +16,13 @@ export function getSeoulDateKey(date: Date = new Date()): string {
   return `${year}-${month}-${day}`;
 }
 
+export function shiftSeoulDateKey(baseDateKey: string, deltaDays: number): string {
+  const [y, m, d] = baseDateKey.split('-').map(Number);
+  if (!y || !m || !d) return getSeoulDateKey();
+  const utcNoon = Date.UTC(y, m - 1, d, 12, 0, 0) + deltaDays * 86_400_000;
+  return getSeoulDateKey(new Date(utcNoon));
+}
+
 export function formatSeoulDisplayDate(dateKey: string): string {
   const [y, m, d] = dateKey.split('-').map(Number);
   if (!y || !m || !d) return dateKey;

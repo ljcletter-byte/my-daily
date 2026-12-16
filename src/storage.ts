@@ -16,7 +16,6 @@ const PRIMARY_KEY = 'primary_dataset_v1';
 const LS_FALLBACK_KEY = 'my_daily_dataset_ls_v1';
 const CLOUD_CFG_KEY = 'my_daily_cloud_config_v1';
 
-// Legacy keys scanned during automatic recovery migration
 const LEGACY_KEYS = [
   'my-daily-data',
   'mydaily_data',
@@ -142,7 +141,6 @@ export function mergeDatasets(local: MyDailyDataset, remote: MyDailyDataset): My
   for (const r of [...local.routines, ...remote.routines]) {
     const prev = routineMap.get(r.id);
     if (!prev || r.updatedAt >= prev.updatedAt) {
-      // Preserve deletedAt tombstone if either side deleted it more recently
       routineMap.set(r.id, r);
     }
   }
@@ -227,7 +225,6 @@ export async function loadDataset(): Promise<{ dataset: MyDailyDataset; recovere
     // Ignore parse error
   }
 
-  // Scan legacy localStorage keys if present
   for (const key of LEGACY_KEYS) {
     try {
       const raw = localStorage.getItem(key);

@@ -166,7 +166,6 @@ body {
   padding: 12px 14px;
   border-radius: 12px;
   border: 1px solid rgba(0, 0, 0, 0.04);
-  transition: transform 0.12s ease, opacity 0.15s ease;
 }
 
 .tone-sand { background: #f2ece4; }
@@ -214,7 +213,7 @@ body {
 .routine-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 
 .mini-action-btn {
@@ -322,6 +321,24 @@ body {
   font-size: 13px;
   font-weight: 700;
   margin: 10px 0 6px;
+}
+
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.history-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: #faf8f5;
+  cursor: pointer;
 }
 
 .floating-dock {

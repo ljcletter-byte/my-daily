@@ -5,6 +5,7 @@ import {
   formatSeoulDisplayDate,
   getSeoulDateKey,
   getSeoulTimestamp,
+  shiftSeoulDateKey,
 } from './version';
 import {
   createBackupEnvelope,
@@ -42,6 +43,9 @@ export default function App() {
   const [newRoutineText, setNewRoutineText] = useState('');
   const [noteMode, setNoteMode] = useState<'quick' | 'reflect'>('reflect');
 
+  // Undo support for accidental routine deletion
+  const [lastDeletedRoutineId, setLastDeletedRoutineId] = useState<string | null>(null);
+
   // Goal creation states
   const [goalCategory, setGoalCategory] = useState('학업 · 독서');
   const [goalTitle, setGoalTitle] = useState('');
@@ -53,6 +57,7 @@ export default function App() {
   const [cloudCfg, setCloudCfg] = useState<CloudConfig>(() => loadCloudConfig());
   const [statusBanner, setStatusBanner] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
 
   const todayKey = useMemo(() => getSeoulDateKey(), []);
 
@@ -83,6 +88,9 @@ export default function App() {
     });
     return () => {
       active = false;
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+      }
     };
   }, []);
 
@@ -92,7 +100,17 @@ export default function App() {
     await saveDataset(stamped);
   };
 
-  // Active (non-deleted) routines
+  const scheduleDatasetSave = (next: MyDailyDataset) => {
+    const stamped: MyDailyDataset = { ...next, updatedAt: Date.now() };
+    setDataset(stamped);
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      void saveDataset(stamped);
+    }, 250);
+  };
+
   const activeRoutines = useMemo(
     () =>
       dataset.routines
@@ -106,20 +124,17 @@ export default function App() {
   const completionPct =
     activeRoutines.length > 0 ? Math.round((completedCount / activeRoutines.length) * 100) : 0;
 
-  // Streak calculation (consecutive days with >= 1 completion ending today or yesterday)
   const streakDays = useMemo(() => {
     let count = 0;
-    const cursor = new Date();
+    const anchor = getSeoulDateKey();
     for (let i = 0; i < 365; i++) {
-      const key = getSeoulDateKey(cursor);
+      const key = shiftSeoulDateKey(anchor, -i);
       const map = dataset.completions[key] ?? {};
       const anyDone = activeRoutines.some((r) => Boolean(map[r.id]));
       if (anyDone) {
         count++;
-        cursor.setDate(cursor.getDate() - 1);
       } else if (i === 0) {
-        // Allow today not finished yet if yesterday was active
-        cursor.setDate(cursor.getDate() - 1);
+        continue;
       } else {
         break;
       }
@@ -153,15 +168,12 @@ export default function App() {
     await commitDataset({ ...dataset, completions: nextCompletions });
   };
 
-  const handleAddRoutine = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (isComposingRef.current) return;
-    const trimmed = newRoutineText.trim();
+  const appendRoutineTitle = async (rawTitle: string) => {
+    const trimmed = rawTitle.trim();
     if (!trimmed) return;
-
     const now = Date.now();
     const nextRoutine: RoutineItem = {
-      id: `r-${now}`,
+      id: `r-${now}-${Math.random().toString(36).slice(2, 6)}`,
       title: trimmed,
       tone: TONE_CYCLE[activeRoutines.length % TONE_CYCLE.length],
       order: dataset.routines.length,
@@ -169,12 +181,19 @@ export default function App() {
       updatedAt: now,
       deletedAt: null,
     };
-
-    setNewRoutineText('');
     await commitDataset({
       ...dataset,
       routines: [...dataset.routines, nextRoutine],
     });
+  };
+
+  const handleAddRoutine = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (isComposingRef.current) return;
+    const trimmed = newRoutineText.trim();
+    if (!trimmed) return;
+    setNewRoutineText('');
+    await appendRoutineTitle(trimmed);
   };
 
   const handleSoftDeleteRoutine = async (routineId: string) => {
@@ -182,12 +201,26 @@ export default function App() {
     const nextRoutines = dataset.routines.map((r) =>
       r.id === routineId ? { ...r, deletedAt: now, updatedAt: now } : r
     );
+    setLastDeletedRoutineId(routineId);
+    setStatusBanner('루틴이 삭제되었습니다. 실수였다면 되돌리기를 누르세요.');
     await commitDataset({ ...dataset, routines: nextRoutines });
   };
 
-  const handleMoveRoutineDown = async (index: number) => {
+  const handleUndoDeleteRoutine = async () => {
+    if (!lastDeletedRoutineId) return;
+    const targetId = lastDeletedRoutineId;
+    const now = Date.now();
+    const nextRoutines = dataset.routines.map((r) =>
+      r.id === targetId ? { ...r, deletedAt: null, updatedAt: now } : r
+    );
+    setLastDeletedRoutineId(null);
+    setStatusBanner('삭제된 루틴을 복원했습니다.');
+    await commitDataset({ ...dataset, routines: nextRoutines });
+  };
+
+  const handleMoveRoutine = async (index: number, delta: -1 | 1) => {
     if (activeRoutines.length < 2) return;
-    const targetIdx = (index + 1) % activeRoutines.length;
+    const targetIdx = (index + delta + activeRoutines.length) % activeRoutines.length;
     const reordered = [...activeRoutines];
     const [moved] = reordered.splice(index, 1);
     reordered.splice(targetIdx, 0, moved);
@@ -201,20 +234,25 @@ export default function App() {
     await commitDataset({ ...dataset, routines: nextRoutines });
   };
 
-  const updateNoteField = async (patch: Partial<DailyNote>) => {
+  const updateNoteField = (patch: Partial<DailyNote>, immediate = false) => {
     const updated: DailyNote = {
       ...currentNote,
       ...patch,
       dateKey: selectedDateKey,
       updatedAt: Date.now(),
     };
-    await commitDataset({
+    const next = {
       ...dataset,
       notes: {
         ...dataset.notes,
         [selectedDateKey]: updated,
       },
-    });
+    };
+    if (immediate) {
+      void commitDataset(next);
+    } else {
+      scheduleDatasetSave(next);
+    }
   };
 
   const toggleNoteTag = async (tag: string) => {
@@ -222,7 +260,38 @@ export default function App() {
     const nextTags = exists
       ? currentNote.tags.filter((t) => t !== tag)
       : [...currentNote.tags, tag];
-    await updateNoteField({ tags: nextTags });
+    updateNoteField({ tags: nextTags }, true);
+  };
+
+  const handleImportTomorrowPlan = async () => {
+    const prevDate = shiftSeoulDateKey(selectedDateKey, -1);
+    const sourcePlan =
+      currentNote.tomorrowPlan.trim() || dataset.notes[prevDate]?.tomorrowPlan?.trim() || '';
+    if (!sourcePlan) {
+      setStatusBanner('가져올 내일 계획 내용이 없습니다.');
+      return;
+    }
+    const lines = sourcePlan
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^[-*•\d.)\s]+/, '').trim())
+      .filter(Boolean);
+
+    const now = Date.now();
+    const added: RoutineItem[] = lines.map((line, i) => ({
+      id: `r-plan-${now}-${i}`,
+      title: line,
+      tone: TONE_CYCLE[(activeRoutines.length + i) % TONE_CYCLE.length],
+      order: dataset.routines.length + i,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    }));
+
+    await commitDataset({
+      ...dataset,
+      routines: [...dataset.routines, ...added],
+    });
+    setStatusBanner(`내일 계획에서 ${added.length}개 항목을 오늘 실천에 추가했습니다.`);
   };
 
   const handleExportBackup = async () => {
@@ -323,11 +392,28 @@ export default function App() {
     await commitDataset({ ...dataset, goals: nextGoals });
   };
 
+  const handleDeleteGoal = async (id: string) => {
+    const now = Date.now();
+    const nextGoals = dataset.goals.map((g) =>
+      g.id === id ? { ...g, deletedAt: now, updatedAt: now } : g
+    );
+    await commitDataset({ ...dataset, goals: nextGoals });
+    setStatusBanner('목표가 보관 처리되었습니다.');
+  };
+
   const getGoalColorLevel = (progress: number) => {
     if (progress >= 80) return '#2f5233';
     if (progress >= 40) return '#6d597a';
     return '#c86446';
   };
+
+  const recentDateKeys = useMemo(() => {
+    const keys = new Set<string>([todayKey, ...Object.keys(dataset.completions), ...Object.keys(dataset.notes)]);
+    return Array.from(keys)
+      .filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k))
+      .sort((a, b) => b.localeCompare(a))
+      .slice(0, 14);
+  }, [todayKey, dataset.completions, dataset.notes]);
 
   if (!loaded) {
     return (
@@ -401,17 +487,33 @@ export default function App() {
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
+            gap: '8px',
             background: '#f3efe9',
           }}
         >
           <span>{statusBanner}</span>
-          <button
-            type="button"
-            className="mini-action-btn"
-            onClick={() => setStatusBanner('')}
-          >
-            닫기
-          </button>
+          <div style={{ display: 'flex', gap: '6px' }}>
+            {lastDeletedRoutineId && (
+              <button
+                type="button"
+                className="secondary-btn"
+                style={{ padding: '4px 10px', fontSize: '12px' }}
+                onClick={handleUndoDeleteRoutine}
+              >
+                되돌리기
+              </button>
+            )}
+            <button
+              type="button"
+              className="mini-action-btn"
+              onClick={() => {
+                setStatusBanner('');
+                setLastDeletedRoutineId(null);
+              }}
+            >
+              닫기
+            </button>
+          </div>
         </div>
       )}
 
@@ -425,12 +527,20 @@ export default function App() {
                   {activeRoutines.length}개 중 {completedCount}개 완료
                 </div>
               </div>
-              <span
-                className="pill-badge pill-streak"
-                style={{ fontSize: '13px' }}
-              >
-                {completionPct}%
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  style={{ padding: '4px 9px', fontSize: '12px' }}
+                  onClick={handleImportTomorrowPlan}
+                  title="작성된 내일 계획을 실천 항목으로 가져오기"
+                >
+                  계획 가져오기
+                </button>
+                <span className="pill-badge pill-streak" style={{ fontSize: '13px' }}>
+                  {completionPct}%
+                </span>
+              </div>
             </div>
 
             <div className="progress-track">
@@ -442,10 +552,7 @@ export default function App() {
                 const done = Boolean(dayCompletions[item.id]);
                 return (
                   <div key={item.id} className={`routine-strip tone-${item.tone}`}>
-                    <div
-                      className="routine-left"
-                      onClick={() => toggleRoutineDone(item.id)}
-                    >
+                    <div className="routine-left" onClick={() => toggleRoutineDone(item.id)}>
                       <span className={`check-circle ${done ? 'checked' : ''}`}>
                         {done ? '✓' : ''}
                       </span>
@@ -457,10 +564,18 @@ export default function App() {
                       <button
                         type="button"
                         className="mini-action-btn"
-                        onClick={() => handleMoveRoutineDown(idx)}
-                        title="순서 이동"
+                        onClick={() => handleMoveRoutine(idx, -1)}
+                        title="위로 이동"
                       >
-                        →
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="mini-action-btn"
+                        onClick={() => handleMoveRoutine(idx, 1)}
+                        title="아래로 이동"
+                      >
+                        ↓
                       </button>
                       <button
                         type="button"
@@ -527,7 +642,7 @@ export default function App() {
                   key={mood}
                   type="button"
                   className={`mood-btn ${currentNote.mood === mood ? 'active' : ''}`}
-                  onClick={() => updateNoteField({ mood })}
+                  onClick={() => updateNoteField({ mood }, true)}
                 >
                   {mood}
                 </button>
@@ -556,6 +671,7 @@ export default function App() {
                   placeholder="떠오르는 생각이나 짧은 메모를 남겨보세요."
                   value={currentNote.quickNote}
                   onChange={(e) => updateNoteField({ quickNote: e.target.value })}
+                  onBlur={() => updateNoteField({}, true)}
                 />
               </>
             ) : (
@@ -567,6 +683,7 @@ export default function App() {
                   placeholder="오늘 하루를 차분히 돌아보며 적어보세요."
                   value={currentNote.reflection}
                   onChange={(e) => updateNoteField({ reflection: e.target.value })}
+                  onBlur={() => updateNoteField({}, true)}
                 />
 
                 <label className="field-label">내일 계획</label>
@@ -576,6 +693,7 @@ export default function App() {
                   placeholder="내일 우선순위를 적어두면 오늘 탭에서 바로 가져올 수 있습니다."
                   value={currentNote.tomorrowPlan}
                   onChange={(e) => updateNoteField({ tomorrowPlan: e.target.value })}
+                  onBlur={() => updateNoteField({}, true)}
                 />
               </>
             )}
@@ -656,20 +774,30 @@ export default function App() {
                         style={{ width: `${goal.progress}%`, background: barColor }}
                       />
                     </div>
-                    <div style={{ display: 'flex', gap: '6px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          onClick={() => updateGoalProgress(goal.id, -10)}
+                        >
+                          -10%
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          onClick={() => updateGoalProgress(goal.id, 10)}
+                        >
+                          +10%
+                        </button>
+                      </div>
                       <button
                         type="button"
-                        className="secondary-btn"
-                        onClick={() => updateGoalProgress(goal.id, -10)}
+                        className="mini-action-btn"
+                        onClick={() => handleDeleteGoal(goal.id)}
+                        title="목표 삭제"
                       >
-                        -10%
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary-btn"
-                        onClick={() => updateGoalProgress(goal.id, 10)}
-                      >
-                        +10%
+                        🗑
                       </button>
                     </div>
                   </div>
@@ -705,7 +833,8 @@ export default function App() {
             style={{ marginBottom: '12px' }}
           />
           <div className="section-sub">
-            선택된 날짜({formatSeoulDisplayDate(selectedDateKey)})의 완료율: <strong>{completionPct}%</strong> ({completedCount}/{activeRoutines.length})
+            선택된 날짜({formatSeoulDisplayDate(selectedDateKey)})의 완료율:{' '}
+            <strong>{completionPct}%</strong> ({completedCount}/{activeRoutines.length})
           </div>
           <div style={{ marginTop: '10px' }}>
             <button
@@ -715,6 +844,36 @@ export default function App() {
             >
               선택한 날짜의 오늘 탭 열기
             </button>
+          </div>
+
+          <div className="history-list">
+            {recentDateKeys.map((dk) => {
+              const map = dataset.completions[dk] ?? {};
+              const doneCnt = activeRoutines.filter((r) => Boolean(map[r.id])).length;
+              const pct =
+                activeRoutines.length > 0 ? Math.round((doneCnt / activeRoutines.length) * 100) : 0;
+              const note = dataset.notes[dk];
+              return (
+                <div
+                  key={dk}
+                  className="history-row"
+                  onClick={() => {
+                    setSelectedDateKey(dk);
+                    setActiveTab('today');
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: '14px' }}>
+                      {formatSeoulDisplayDate(dk)}
+                    </div>
+                    <div className="section-sub">
+                      {note ? `상태: ${note.mood}${note.tags.length ? ` · #${note.tags.join(' #')}` : ''}` : '기록됨'}
+                    </div>
+                  </div>
+                  <span className="pill-badge pill-streak">{pct}%</span>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}

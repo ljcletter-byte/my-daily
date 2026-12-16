@@ -9,7 +9,7 @@ export interface RoutineItem {
   order: number;
   createdAt: number;
   updatedAt: number;
-  deletedAt?: number | null; // Soft-delete tombstone to prevent revival on sync/restore
+  deletedAt?: number | null;
 }
 
 export interface DailyCompletionMap {
@@ -34,9 +34,9 @@ export interface GoalItem {
   id: string;
   category: string;
   title: string;
-  startDate: string; // YYYY-MM-DD
-  endDate: string;   // YYYY-MM-DD
-  progress: number;  // 0 ~ 100
+  startDate: string;
+  endDate: string;
+  progress: number;
   updatedAt: number;
   deletedAt?: number | null;
 }

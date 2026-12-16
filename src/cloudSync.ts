@@ -49,7 +49,7 @@ export async function syncWithFirebase(
     const remote = await pullFromFirebase(cfg);
     const merged = remote ? mergeDatasets(localDataset, remote) : localDataset;
     await pushToFirebase(cfg, merged);
-    return { dataset: merged, status: `클라우드 동기화 완료` };
+    return { dataset: merged, status: '클라우드 동기화 완료' };
   } finally {
     inFlight = false;
   }

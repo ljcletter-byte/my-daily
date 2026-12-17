@@ -1,4 +1,4 @@
-export type TabKey = 'today' | 'goals' | 'calendar' | 'summary';
+export type TabKey = 'today' | 'goals' | 'calendar' | 'summary' | 'settings';
 
 export type RoutineTone = 'ivory' | 'mint' | 'sky' | 'lavender' | 'sand';
 

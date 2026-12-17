@@ -1,5 +1,5 @@
 export const APP_NAME = 'My Daily';
-export const APP_VERSION = 'v1.0.0';
+export const APP_VERSION = 'v1.0.1';
 export const BUILD_CHANNEL = 'GitHub Pages';
 
 export function getSeoulDateKey(date: Date = new Date()): string {
@@ -14,6 +14,19 @@ export function getSeoulDateKey(date: Date = new Date()): string {
   const month = parts.find((p) => p.type === 'month')?.value ?? '01';
   const day = parts.find((p) => p.type === 'day')?.value ?? '01';
   return `${year}-${month}-${day}`;
+}
+
+export function addDaysToDateKey(dateKey: string, delta: number): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  const dt = new Date(Date.UTC(y, m - 1, d + delta, 12, 0, 0));
+  return getSeoulDateKey(dt);
+}
+
+export function getWeekdayIndex(dateKey: string): number {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return 0;
+  return new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).getUTCDay();
 }
 
 export function formatSeoulDisplayDate(dateKey: string): string {

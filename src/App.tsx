@@ -2,15 +2,18 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   APP_NAME,
   APP_VERSION,
+  addDaysToDateKey,
   formatSeoulDisplayDate,
   getSeoulDateKey,
   getSeoulTimestamp,
+  getWeekdayIndex,
 } from './version';
 import {
-  createBackupEnvelope,
-  createDefaultDataset,
+  DEFAULT_AREAS,
   DEFAULT_DATABASE_URL,
   DEFAULT_SYNC_PATH,
+  createBackupEnvelope,
+  createDefaultDataset,
   loadCloudConfig,
   loadDataset,
   normalizeTheme,
@@ -21,25 +24,61 @@ import {
 import { syncWithFirebase, validateCloudConfig } from './cloudSync';
 import type {
   CloudConfig,
+  DailyGoalItem,
+  DailyGoalStatus,
   DailyNote,
   GoalItem,
+  GoalSubtask,
   MoodType,
   MyDailyDataset,
   RoutineItem,
   RoutineTone,
+  RoutineUnit,
   TabKey,
   ThemePreset,
 } from './types';
 
+const NAV_ITEMS: { key: TabKey; label: string; icon: string }[] = [
+  { key: 'today', label: '오늘의 실천', icon: '✓' },
+  { key: 'goals', label: '목표 관리', icon: '◎' },
+  { key: 'calendar', label: '달력 기록', icon: '▦' },
+  { key: 'summary', label: '통계 분석', icon: '▤' },
+  { key: 'settings', label: '환경 설정', icon: '⚙' },
+];
+
 const MOOD_OPTIONS: MoodType[] = ['명료함', '안정', '평온', '침잠', '소모'];
 const TAG_OPTIONS = ['집중', '여유', '성취', '정리', '휴식', '회복'];
+const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 const TONE_CYCLE: RoutineTone[] = ['sand', 'mint', 'sky', 'lavender', 'ivory'];
-const CATEGORY_PRESETS = ['학업 · 독서', '건강 루틴', '영어 · 어학', '개인 프로젝트', '일상 · 가족'];
-const THEME_OPTIONS: { id: ThemePreset; label: string }[] = [
-  { id: 'ivory-lavender', label: '아이보리 · 라벤더' },
-  { id: 'forest-calm', label: '다크 그린 · 차분한 톤' },
-  { id: 'warm-sand', label: '웜 샌드 · 노트 톤' },
+const THEME_OPTIONS: { id: ThemePreset; label: string; desc: string }[] = [
+  { id: 'ivory-lavender', label: '웜 아이보리', desc: '차분한 아이보리 · 딥 그린 · 라벤더' },
+  { id: 'forest-calm', label: '딥 그린', desc: '눈이 편안한 숲 톤 · 높은 집중감' },
+  { id: 'warm-sand', label: '라벤더 · 샌드', desc: '따뜻한 노트 감성 · 부드러운 대비' },
 ];
+
+const AREA_PALETTE = [
+  { bg: '#e8eef5', color: '#334e68' },
+  { bg: '#e6f0ea', color: '#2b543c' },
+  { bg: '#efeaf4', color: '#534168' },
+  { bg: '#f5ece4', color: '#6b4730' },
+  { bg: '#ebecee', color: '#454a52' },
+];
+
+function getAreaStyle(area: string, areas: string[]): React.CSSProperties {
+  const idx = Math.max(0, areas.indexOf(area));
+  const p = AREA_PALETTE[idx % AREA_PALETTE.length];
+  return { background: p.bg, color: p.color };
+}
+
+function getGoalProgress(g: GoalItem): number {
+  if (g.completed) return 100;
+  const subs = g.subtasks ?? [];
+  if (subs.length > 0) {
+    const done = subs.filter((s) => s.done).length;
+    return Math.round((done / subs.length) * 100);
+  }
+  return Math.max(0, Math.min(100, g.progress ?? 0));
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('today');
@@ -47,28 +86,43 @@ export default function App() {
   const [dataset, setDataset] = useState<MyDailyDataset>(() => createDefaultDataset());
   const [loaded, setLoaded] = useState(false);
 
-  // Korean IME composition guard
-  const isRoutineComposingRef = useRef(false);
-  const isGoalComposingRef = useRef(false);
-  const [newRoutineText, setNewRoutineText] = useState('');
-  const [noteMode, setNoteMode] = useState<'quick' | 'reflect'>('reflect');
-
-  // Goal creation states
-  const [goalCategory, setGoalCategory] = useState('학업 · 독서');
-  const [goalTitle, setGoalTitle] = useState('');
-  const [goalStart, setGoalStart] = useState(() => getSeoulDateKey());
-  const [goalEnd, setGoalEnd] = useState('2026-12-31');
-  const [goalFeedback, setGoalFeedback] = useState<string>('');
-
-  // Sync / Backup modal & status
-  const [showSyncModal, setShowSyncModal] = useState(false);
-  const [cloudCfg, setCloudCfg] = useState<CloudConfig>(() => loadCloudConfig());
-  const [syncing, setSyncing] = useState(false);
-  const [statusBanner, setStatusBanner] = useState<string>('');
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
   const todayKey = useMemo(() => getSeoulDateKey(), []);
   const currentTheme = normalizeTheme(dataset.theme);
+  const areas = useMemo(
+    () => (dataset.areas && dataset.areas.length > 0 ? dataset.areas : DEFAULT_AREAS),
+    [dataset.areas]
+  );
+
+  // Banner & Sync
+  const [cloudCfg, setCloudCfg] = useState<CloudConfig>(() => loadCloudConfig());
+  const [syncing, setSyncing] = useState(false);
+  const [syncOk, setSyncOk] = useState(false);
+  const [showSyncModal, setShowSyncModal] = useState(false);
+  const [statusBanner, setStatusBanner] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Inline forms
+  const [newDailyTitle, setNewDailyTitle] = useState('');
+  const [newDailyArea, setNewDailyArea] = useState('기타');
+  const [subtaskDrafts, setSubtaskDrafts] = useState<Record<string, string>>({});
+
+  // Goal Management forms
+  const [newAreaName, setNewAreaName] = useState('');
+  const [newRoutineTitle, setNewRoutineTitle] = useState('');
+  const [newRoutineArea, setNewRoutineArea] = useState('영어공부');
+  const [newRoutineUnit, setNewRoutineUnit] = useState<RoutineUnit>('분');
+  const [newRoutineTarget, setNewRoutineTarget] = useState('20');
+  const [newRoutineDays, setNewRoutineDays] = useState<number[]>([0, 1, 2, 3, 4, 5, 6]);
+
+  const [newGoalCategory, setNewGoalCategory] = useState('독서');
+  const [newGoalTitle, setNewGoalTitle] = useState('');
+  const [newGoalDesc, setNewGoalDesc] = useState('');
+  const [newGoalStart, setNewGoalStart] = useState(() => getSeoulDateKey());
+  const [newGoalEnd, setNewGoalEnd] = useState('2026-12-31');
+
+  // Calendar view month
+  const [calYear, setCalYear] = useState(() => Number(getSeoulDateKey().slice(0, 4)));
+  const [calMonth, setCalMonth] = useState(() => Number(getSeoulDateKey().slice(5, 7)));
 
   useEffect(() => {
     document.body.setAttribute('data-theme', currentTheme);
@@ -100,10 +154,12 @@ export default function App() {
             setCloudCfg(synced.normalizedConfig);
             saveCloudConfig(synced.normalizedConfig);
             await saveDataset(working);
+            setSyncOk(true);
             setStatusBanner(`${synced.status} (${getSeoulTimestamp()})`);
           }
         } catch (err) {
           if (active) {
+            setSyncOk(false);
             setStatusBanner(err instanceof Error ? err.message : '클라우드 동기화 오류');
           }
         } finally {
@@ -122,40 +178,69 @@ export default function App() {
     await saveDataset(stamped);
   };
 
+  // Active data helpers
   const activeRoutines = useMemo(
-    () =>
-      dataset.routines
-        .filter((r) => !r.deletedAt)
-        .sort((a, b) => a.order - b.order),
+    () => dataset.routines.filter((r) => !r.deletedAt).sort((a, b) => a.order - b.order),
     [dataset.routines]
   );
 
+  const selectedWeekday = useMemo(() => getWeekdayIndex(selectedDateKey), [selectedDateKey]);
+
+  const todayRoutines = useMemo(
+    () =>
+      activeRoutines.filter((r) => {
+        const days = r.daysOfWeek ?? [0, 1, 2, 3, 4, 5, 6];
+        return days.includes(selectedWeekday);
+      }),
+    [activeRoutines, selectedWeekday]
+  );
+
   const dayCompletions = dataset.completions[selectedDateKey] ?? {};
-  const completedCount = activeRoutines.filter((r) => Boolean(dayCompletions[r.id])).length;
-  const completionPct =
-    activeRoutines.length > 0 ? Math.round((completedCount / activeRoutines.length) * 100) : 0;
+  const dayRecords = dataset.routineRecords?.[selectedDateKey] ?? {};
 
-  const streakDays = useMemo(() => {
-    let count = 0;
-    const cursor = new Date();
-    for (let i = 0; i < 365; i++) {
-      const key = getSeoulDateKey(cursor);
-      const map = dataset.completions[key] ?? {};
-      const anyDone = activeRoutines.some((r) => Boolean(map[r.id]));
-      if (anyDone) {
-        count++;
-        cursor.setDate(cursor.getDate() - 1);
-      } else if (i === 0) {
-        cursor.setDate(cursor.getDate() - 1);
-      } else {
-        break;
-      }
+  const isRoutineDoneOn = (dateKey: string, r: RoutineItem): boolean => {
+    const rec = dataset.routineRecords?.[dateKey]?.[r.id];
+    if (rec) {
+      if ((r.unit ?? '완료') === '완료') return Boolean(rec.done);
+      if (r.target && r.target > 0) return rec.value >= r.target;
+      return rec.value > 0 || Boolean(rec.done);
     }
-    return count;
-  }, [dataset.completions, activeRoutines]);
+    return Boolean(dataset.completions[dateKey]?.[r.id]);
+  };
 
-  const currentNote: DailyNote = useMemo(() => {
-    return (
+  const todayRoutineDoneCount = todayRoutines.filter((r) => isRoutineDoneOn(selectedDateKey, r)).length;
+
+  const groupedTodayRoutines = useMemo(() => {
+    const map = new Map<string, RoutineItem[]>();
+    for (const r of todayRoutines) {
+      const a = r.area || '기타';
+      const list = map.get(a) ?? [];
+      list.push(r);
+      map.set(a, list);
+    }
+    return Array.from(map.entries());
+  }, [todayRoutines]);
+
+  const todayDailyGoals = useMemo(
+    () =>
+      (dataset.dailyGoals ?? []).filter(
+        (g) => !g.deletedAt && g.dateKey === selectedDateKey
+      ),
+    [dataset.dailyGoals, selectedDateKey]
+  );
+  const dailyGoalDoneCount = todayDailyGoals.filter((g) => g.status === 'done').length;
+
+  const activeGoals = useMemo(
+    () => dataset.goals.filter((g) => !g.deletedAt),
+    [dataset.goals]
+  );
+
+  const totalTodayItems = todayRoutines.length + todayDailyGoals.length;
+  const totalTodayDone = todayRoutineDoneCount + dailyGoalDoneCount;
+  const overallPct = totalTodayItems > 0 ? Math.round((totalTodayDone / totalTodayItems) * 100) : 0;
+
+  const currentNote: DailyNote = useMemo(
+    () =>
       dataset.notes[selectedDateKey] ?? {
         dateKey: selectedDateKey,
         mood: '안정',
@@ -164,99 +249,232 @@ export default function App() {
         reflection: '',
         tomorrowPlan: '',
         updatedAt: Date.now(),
-      }
-    );
-  }, [dataset.notes, selectedDateKey]);
-
-  const toggleRoutineDone = async (routineId: string) => {
-    const prevVal = Boolean(dayCompletions[routineId]);
-    const nextCompletions = {
-      ...dataset.completions,
-      [selectedDateKey]: {
-        ...dayCompletions,
-        [routineId]: !prevVal,
       },
-    };
-    await commitDataset({ ...dataset, completions: nextCompletions });
+    [dataset.notes, selectedDateKey]
+  );
+
+  // Actions: Routines
+  const toggleRoutineDone = async (r: RoutineItem) => {
+    const currentlyDone = isRoutineDoneOn(selectedDateKey, r);
+    const nextDone = !currentlyDone;
+    const prevRec = dayRecords[r.id] ?? { value: 0, done: false };
+    const nextValue =
+      (r.unit ?? '완료') !== '완료' && nextDone && r.target && prevRec.value < r.target
+        ? r.target
+        : nextDone
+          ? prevRec.value || 1
+          : 0;
+
+    await commitDataset({
+      ...dataset,
+      completions: {
+        ...dataset.completions,
+        [selectedDateKey]: { ...dayCompletions, [r.id]: nextDone },
+      },
+      routineRecords: {
+        ...(dataset.routineRecords ?? {}),
+        [selectedDateKey]: {
+          ...dayRecords,
+          [r.id]: { value: nextValue, done: nextDone, updatedAt: Date.now() },
+        },
+      },
+    });
   };
 
-  const handleAddRoutine = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (isRoutineComposingRef.current) return;
-    const trimmed = newRoutineText.trim();
-    if (!trimmed) return;
+  const updateRoutineValue = async (r: RoutineItem, rawVal: string) => {
+    const num = Math.max(0, Number(rawVal) || 0);
+    const nextDone = r.target && r.target > 0 ? num >= r.target : num > 0;
+    await commitDataset({
+      ...dataset,
+      completions: {
+        ...dataset.completions,
+        [selectedDateKey]: { ...dayCompletions, [r.id]: nextDone },
+      },
+      routineRecords: {
+        ...(dataset.routineRecords ?? {}),
+        [selectedDateKey]: {
+          ...dayRecords,
+          [r.id]: { value: num, done: nextDone, updatedAt: Date.now() },
+        },
+      },
+    });
+  };
 
+  // Actions: Daily Goals
+  const handleAddDailyGoal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newDailyTitle.trim();
+    if (!title) return;
     const now = Date.now();
-    const nextRoutine: RoutineItem = {
+    const item: DailyGoalItem = {
+      id: `dg-${now}`,
+      dateKey: selectedDateKey,
+      title,
+      area: newDailyArea || '기타',
+      status: 'todo',
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    setNewDailyTitle('');
+    await commitDataset({
+      ...dataset,
+      dailyGoals: [...(dataset.dailyGoals ?? []), item],
+    });
+  };
+
+  const cycleDailyGoalStatus = async (id: string) => {
+    const order: DailyGoalStatus[] = ['todo', 'doing', 'done'];
+    const next = (dataset.dailyGoals ?? []).map((g) => {
+      if (g.id !== id) return g;
+      const nextStatus = order[(order.indexOf(g.status) + 1) % order.length];
+      return { ...g, status: nextStatus, updatedAt: Date.now() };
+    });
+    await commitDataset({ ...dataset, dailyGoals: next });
+  };
+
+  const carryDailyGoalTomorrow = async (id: string) => {
+    const nextDate = addDaysToDateKey(selectedDateKey, 1);
+    const next = (dataset.dailyGoals ?? []).map((g) =>
+      g.id === id ? { ...g, dateKey: nextDate, carriedFrom: selectedDateKey, updatedAt: Date.now() } : g
+    );
+    await commitDataset({ ...dataset, dailyGoals: next });
+    setStatusBanner(`일일 목표를 ${nextDate}로 이월했습니다.`);
+  };
+
+  const deleteDailyGoal = async (id: string) => {
+    const now = Date.now();
+    const next = (dataset.dailyGoals ?? []).map((g) =>
+      g.id === id ? { ...g, deletedAt: now, updatedAt: now } : g
+    );
+    await commitDataset({ ...dataset, dailyGoals: next });
+  };
+
+  // Actions: Period Goals & Subtasks
+  const toggleGoalSubtask = async (goalId: string, subId: string) => {
+    const nextGoals = dataset.goals.map((g) => {
+      if (g.id !== goalId) return g;
+      const subs = (g.subtasks ?? []).map((s) => (s.id === subId ? { ...s, done: !s.done } : s));
+      const pct = subs.length > 0 ? Math.round((subs.filter((s) => s.done).length / subs.length) * 100) : g.progress;
+      return { ...g, subtasks: subs, progress: pct, updatedAt: Date.now() };
+    });
+    await commitDataset({ ...dataset, goals: nextGoals });
+  };
+
+  const addGoalSubtask = async (goalId: string) => {
+    const title = (subtaskDrafts[goalId] ?? '').trim();
+    if (!title) return;
+    const sub: GoalSubtask = { id: `st-${Date.now()}`, title, done: false };
+    const nextGoals = dataset.goals.map((g) => {
+      if (g.id !== goalId) return g;
+      const subs = [...(g.subtasks ?? []), sub];
+      const pct = Math.round((subs.filter((s) => s.done).length / subs.length) * 100);
+      return { ...g, subtasks: subs, progress: pct, updatedAt: Date.now() };
+    });
+    setSubtaskDrafts({ ...subtaskDrafts, [goalId]: '' });
+    await commitDataset({ ...dataset, goals: nextGoals });
+  };
+
+  const toggleGoalCompleted = async (goalId: string) => {
+    const nextGoals = dataset.goals.map((g) => {
+      if (g.id !== goalId) return g;
+      const nextComp = !g.completed;
+      return {
+        ...g,
+        completed: nextComp,
+        completedAt: nextComp ? todayKey : undefined,
+        progress: nextComp ? 100 : g.progress,
+        updatedAt: Date.now(),
+      };
+    });
+    await commitDataset({ ...dataset, goals: nextGoals });
+  };
+
+  const deleteGoal = async (goalId: string) => {
+    const now = Date.now();
+    const nextGoals = dataset.goals.map((g) =>
+      g.id === goalId ? { ...g, deletedAt: now, updatedAt: now } : g
+    );
+    await commitDataset({ ...dataset, goals: nextGoals });
+  };
+
+  // Actions: Goal Management tab
+  const handleAddArea = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newAreaName.trim();
+    if (!name || areas.includes(name)) return;
+    setNewAreaName('');
+    await commitDataset({ ...dataset, areas: [...areas, name] });
+  };
+
+  const handleAddRoutine = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newRoutineTitle.trim();
+    if (!title) return;
+    const now = Date.now();
+    const targetNum = newRoutineUnit === '완료' ? null : Math.max(1, Number(newRoutineTarget) || 1);
+    const item: RoutineItem = {
       id: `r-${now}`,
-      title: trimmed,
+      title,
+      area: newRoutineArea || '기타',
+      unit: newRoutineUnit,
+      target: targetNum,
+      daysOfWeek: newRoutineDays.length > 0 ? newRoutineDays : [0, 1, 2, 3, 4, 5, 6],
       tone: TONE_CYCLE[activeRoutines.length % TONE_CYCLE.length],
       order: dataset.routines.length,
       createdAt: now,
       updatedAt: now,
       deletedAt: null,
     };
-
-    setNewRoutineText('');
-    await commitDataset({
-      ...dataset,
-      routines: [...dataset.routines, nextRoutine],
-    });
+    setNewRoutineTitle('');
+    await commitDataset({ ...dataset, routines: [...dataset.routines, item] });
+    setStatusBanner(`"${title}" 루틴이 추가되었습니다.`);
   };
 
-  const handleSoftDeleteRoutine = async (routineId: string) => {
+  const deleteRoutine = async (id: string) => {
     const now = Date.now();
     const nextRoutines = dataset.routines.map((r) =>
-      r.id === routineId ? { ...r, deletedAt: now, updatedAt: now } : r
+      r.id === id ? { ...r, deletedAt: now, updatedAt: now } : r
     );
     await commitDataset({ ...dataset, routines: nextRoutines });
   };
 
-  const handleMoveRoutineDown = async (index: number) => {
-    if (activeRoutines.length < 2) return;
-    const targetIdx = (index + 1) % activeRoutines.length;
-    const reordered = [...activeRoutines];
-    const [moved] = reordered.splice(index, 1);
-    reordered.splice(targetIdx, 0, moved);
-
-    const orderMap = new Map<string, number>();
-    reordered.forEach((item, idx) => orderMap.set(item.id, idx));
-
-    const nextRoutines = dataset.routines.map((r) =>
-      orderMap.has(r.id) ? { ...r, order: orderMap.get(r.id)!, updatedAt: Date.now() } : r
-    );
-    await commitDataset({ ...dataset, routines: nextRoutines });
-  };
-
-  const updateNoteField = async (patch: Partial<DailyNote>) => {
-    const updated: DailyNote = {
-      ...currentNote,
-      ...patch,
-      dateKey: selectedDateKey,
-      updatedAt: Date.now(),
+  const handleAddPeriodGoal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newGoalTitle.trim();
+    if (!title) return;
+    const now = Date.now();
+    const item: GoalItem = {
+      id: `g-${now}`,
+      category: newGoalCategory || '기타',
+      title,
+      description: newGoalDesc.trim(),
+      startDate: newGoalStart || todayKey,
+      endDate: newGoalEnd || todayKey,
+      progress: 0,
+      subtasks: [],
+      completed: false,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
     };
-    await commitDataset({
-      ...dataset,
-      notes: {
-        ...dataset.notes,
-        [selectedDateKey]: updated,
-      },
-    });
+    setNewGoalTitle('');
+    setNewGoalDesc('');
+    await commitDataset({ ...dataset, goals: [...dataset.goals, item] });
+    setStatusBanner(`"${title}" 기간 목표가 등록되었습니다.`);
   };
 
-  const toggleNoteTag = async (tag: string) => {
-    const exists = currentNote.tags.includes(tag);
-    const nextTags = exists
-      ? currentNote.tags.filter((t) => t !== tag)
-      : [...currentNote.tags, tag];
-    await updateNoteField({ tags: nextTags });
+  // Notes
+  const updateNoteField = async (patch: Partial<DailyNote>) => {
+    const updated: DailyNote = { ...currentNote, ...patch, dateKey: selectedDateKey, updatedAt: Date.now() };
+    await commitDataset({ ...dataset, notes: { ...dataset.notes, [selectedDateKey]: updated } });
   };
 
+  // Backup / Restore / Sync
   const handleExportBackup = async () => {
     const stamp = getSeoulTimestamp();
     const nextDataset: MyDailyDataset = { ...dataset, lastBackupAt: stamp };
     await commitDataset(nextDataset);
-
     const envelope = createBackupEnvelope(nextDataset);
     const blob = new Blob([JSON.stringify(envelope, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -273,8 +491,7 @@ export default function App() {
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text);
-      const checked = validateBackupEnvelope(parsed);
+      const checked = validateBackupEnvelope(JSON.parse(text));
       if (!checked.ok || !checked.data) {
         setStatusBanner(`복원 실패: ${checked.message}`);
         return;
@@ -289,662 +506,841 @@ export default function App() {
   };
 
   const handleManualCloudSync = async () => {
-    if (isGoalComposingRef.current || isRoutineComposingRef.current) return;
     const checked = validateCloudConfig(cloudCfg);
     if (!checked.ok || !checked.normalized) {
       setStatusBanner(checked.message || 'Firebase URL을 확인해 주세요.');
       return;
     }
-
     const normCfg = checked.normalized;
     setCloudCfg(normCfg);
     saveCloudConfig(normCfg);
     setSyncing(true);
     try {
-      setStatusBanner('클라우드와 병합 동기화 중...');
       const res = await syncWithFirebase(normCfg, dataset);
       await commitDataset(res.dataset);
+      setSyncOk(true);
       setShowSyncModal(false);
       setStatusBanner(`${res.status} (${getSeoulTimestamp()})`);
     } catch (err) {
+      setSyncOk(false);
       setStatusBanner(err instanceof Error ? err.message : '동기화 실패');
     } finally {
       setSyncing(false);
     }
   };
 
-  const activeGoals = useMemo(
-    () => dataset.goals.filter((g) => !g.deletedAt),
-    [dataset.goals]
-  );
-
-  const groupedGoals = useMemo(() => {
-    const map = new Map<string, GoalItem[]>();
-    for (const g of activeGoals) {
-      const cat = g.category || '일반 목표';
-      const list = map.get(cat) ?? [];
-      list.push(g);
-      map.set(cat, list);
+  // Calendar calculation
+  const calendarCells = useMemo(() => {
+    const firstDay = new Date(Date.UTC(calYear, calMonth - 1, 1, 12, 0, 0)).getUTCDay();
+    const daysInMonth = new Date(Date.UTC(calYear, calMonth, 0, 12, 0, 0)).getUTCDate();
+    const cells: (null | { dateKey: string; day: number; pct: number })[] = [];
+    for (let i = 0; i < firstDay; i++) cells.push(null);
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dk = `${calYear}-${String(calMonth).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const wd = getWeekdayIndex(dk);
+      const rList = activeRoutines.filter((r) => (r.daysOfWeek ?? [0,1,2,3,4,5,6]).includes(wd));
+      const rDone = rList.filter((r) => isRoutineDoneOn(dk, r)).length;
+      const pct = rList.length > 0 ? Math.round((rDone / rList.length) * 100) : 0;
+      cells.push({ dateKey: dk, day: d, pct });
     }
-    return Array.from(map.entries());
-  }, [activeGoals]);
+    return cells;
+  }, [calYear, calMonth, activeRoutines, dataset.completions, dataset.routineRecords]);
 
-  const submitGoalItem = async () => {
-    if (isGoalComposingRef.current) return;
-    const title = goalTitle.trim();
-    if (!title) {
-      setGoalFeedback('목표 제목을 입력해 주세요.');
-      return;
+  // Weekly stats (last 7 days)
+  const weeklyStats = useMemo(() => {
+    const rows = [];
+    for (let i = 6; i >= 0; i--) {
+      const dk = addDaysToDateKey(todayKey, -i);
+      const wd = getWeekdayIndex(dk);
+      const rList = activeRoutines.filter((r) => (r.daysOfWeek ?? [0,1,2,3,4,5,6]).includes(wd));
+      const rDone = rList.filter((r) => isRoutineDoneOn(dk, r)).length;
+      const pct = rList.length > 0 ? Math.round((rDone / rList.length) * 100) : 0;
+      rows.push({ dateKey: dk, label: dk.slice(5), done: rDone, total: rList.length, pct });
     }
-    const startVal = goalStart || todayKey;
-    const endVal = goalEnd || startVal;
-    if (endVal < startVal) {
-      setGoalFeedback('종료일은 시작일 이후로 설정해 주세요.');
-      return;
-    }
-
-    const now = Date.now();
-    const categoryVal = goalCategory.trim() || '일반 목표';
-    const newGoal: GoalItem = {
-      id: `g-${now}`,
-      category: categoryVal,
-      title,
-      startDate: startVal,
-      endDate: endVal,
-      progress: 0,
-      createdAt: now,
-      updatedAt: now,
-      deletedAt: null,
-    };
-
-    setGoalTitle('');
-    setGoalFeedback(`"${title}" 목표가 [${categoryVal}]에 추가되었습니다.`);
-    await commitDataset({
-      ...dataset,
-      goals: [...dataset.goals, newGoal],
-    });
-  };
-
-  const handleAddGoal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await submitGoalItem();
-  };
-
-  const updateGoalProgress = async (id: string, delta: number) => {
-    const nextGoals = dataset.goals.map((g) =>
-      g.id === id
-        ? { ...g, progress: Math.max(0, Math.min(100, g.progress + delta)), updatedAt: Date.now() }
-        : g
-    );
-    await commitDataset({ ...dataset, goals: nextGoals });
-  };
-
-  const handleSoftDeleteGoal = async (id: string) => {
-    const now = Date.now();
-    const nextGoals = dataset.goals.map((g) =>
-      g.id === id ? { ...g, deletedAt: now, updatedAt: now } : g
-    );
-    await commitDataset({ ...dataset, goals: nextGoals });
-  };
-
-  const handleChangeTheme = async (nextTheme: ThemePreset) => {
-    await commitDataset({ ...dataset, theme: nextTheme });
-  };
-
-  const getGoalColorLevel = (progress: number) => {
-    if (progress >= 80) return '#2f5233';
-    if (progress >= 40) return '#6d597a';
-    return '#c86446';
-  };
+    return rows;
+  }, [todayKey, activeRoutines, dataset.completions, dataset.routineRecords]);
 
   if (!loaded) {
-    return (
-      <div className="app-shell">
-        <div className="card">My Daily {APP_VERSION} 데이터를 불러오는 중입니다...</div>
-      </div>
-    );
+    return <div style={{ padding: 24 }}>My Daily {APP_VERSION} 불러오는 중...</div>;
   }
 
   return (
-    <div className="app-shell">
-      <header className="top-bar">
-        <div>
-          <div className="title-row">
-            <h1 className="app-title">{APP_NAME}</h1>
-            <span className="pill-badge pill-version">{APP_VERSION}</span>
-            <span className="pill-badge pill-streak">🔥 {streakDays}일</span>
+    <div className="layout-root">
+      {/* Desktop Sidebar */}
+      <aside className="sidebar">
+        <div className="brand-box">
+          <h1 className="brand-title">
+            {APP_NAME} <span className="version-pill">{APP_VERSION}</span>
+          </h1>
+          <div className="brand-sub">{formatSeoulDisplayDate(selectedDateKey)}</div>
+        </div>
+        {NAV_ITEMS.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            className={`nav-btn ${activeTab === item.key ? 'active' : ''}`}
+            onClick={() => setActiveTab(item.key)}
+          >
+            <span>{item.icon}</span>
+            <span>{item.label}</span>
+          </button>
+        ))}
+      </aside>
+
+      {/* Main Content */}
+      <main className="main-content">
+        <header className="top-header">
+          <div>
+            <h2 className="page-title">
+              {NAV_ITEMS.find((n) => n.key === activeTab)?.label}{' '}
+              <span className="version-pill" style={{ verticalAlign: 'middle' }}>
+                {APP_VERSION}
+              </span>
+            </h2>
+            <div className="page-subtitle">{formatSeoulDisplayDate(selectedDateKey)}</div>
+          </div>
+          <div className="header-actions">
             <button
               type="button"
-              className="pill-badge pill-backup"
-              onClick={handleExportBackup}
-              title="JSON 백업 다운로드"
+              className={`sync-badge ${syncing ? 'busy' : syncOk ? 'ok' : ''}`}
+              onClick={() => setShowSyncModal(true)}
             >
-              {dataset.lastBackupAt ? '백업 완료' : '백업 권장'}
+              {syncing ? '↻ 동기화 중' : syncOk ? '☁ 연결됨' : '☁ 로컬/동기화'}
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => fileInputRef.current?.click()}
+              title="JSON 복원"
+            >
+              ↓
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={handleExportBackup}
+              title="JSON 백업"
+            >
+              ↑
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json"
+              onChange={handleImportBackup}
+              style={{ display: 'none' }}
+            />
+          </div>
+        </header>
+
+        {statusBanner && (
+          <div className="card banner">
+            <span>{statusBanner}</span>
+            <button type="button" className="ghost-btn" onClick={() => setStatusBanner('')}>
+              닫기
             </button>
           </div>
-          <div className="date-subtitle">{formatSeoulDisplayDate(selectedDateKey)}</div>
-        </div>
+        )}
 
-        <div className="top-actions">
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setShowSyncModal(true)}
-            title="클라우드 동기화 및 복원 설정"
-          >
-            {syncing ? '↻' : '☁'}
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => fileInputRef.current?.click()}
-            title="JSON 백업 불러오기"
-          >
-            ↓
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={handleExportBackup}
-            title="JSON 백업 내보내기"
-          >
-            ↑
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="application/json"
-            onChange={handleImportBackup}
-            style={{ display: 'none' }}
-          />
-        </div>
-      </header>
-
-      {statusBanner && (
-        <div className="card status-banner">
-          <span>{statusBanner}</span>
-          <button
-            type="button"
-            className="mini-action-btn"
-            onClick={() => setStatusBanner('')}
-          >
-            닫기
-          </button>
-        </div>
-      )}
-
-      {activeTab === 'today' && (
-        <>
-          <section className="card">
-            <div className="section-header">
-              <div>
-                <h2 className="section-title">오늘의 실천</h2>
-                <div className="section-sub">
-                  {activeRoutines.length}개 중 {completedCount}개 완료
+        {/* 1. 오늘의 실천 */}
+        {activeTab === 'today' && (
+          <>
+            <section className="card">
+              <div className="section-head">
+                <div>
+                  <h3 className="section-title">오늘의 전체 현황</h3>
+                  <div className="section-sub">루틴과 일일 목표 달성률</div>
+                </div>
+                <span className="status-pill status-done" style={{ fontSize: 13 }}>
+                  {overallPct}%
+                </span>
+              </div>
+              <div className="metric-grid">
+                <div className="metric-box">
+                  <div className="metric-label">루틴 완료</div>
+                  <div className="metric-value">
+                    {todayRoutineDoneCount} / {todayRoutines.length}
+                  </div>
+                </div>
+                <div className="metric-box">
+                  <div className="metric-label">일일 목표</div>
+                  <div className="metric-value">
+                    {dailyGoalDoneCount} / {todayDailyGoals.length}
+                  </div>
+                </div>
+                <div className="metric-box">
+                  <div className="metric-label">진행 중인 기간 목표</div>
+                  <div className="metric-value">
+                    {activeGoals.filter((g) => !g.completed).length}
+                  </div>
                 </div>
               </div>
-              <span className="pill-badge pill-streak" style={{ fontSize: '13px' }}>
-                {completionPct}%
-              </span>
-            </div>
+              <div className="progress-track">
+                <div className="progress-fill" style={{ width: `${overallPct}%` }} />
+              </div>
+            </section>
 
-            <div className="progress-track">
-              <div className="progress-fill" style={{ width: `${completionPct}%` }} />
-            </div>
+            <section className="card">
+              <div className="section-head">
+                <div>
+                  <h3 className="section-title">루틴 목표 (영역별)</h3>
+                  <div className="section-sub">수치형 루틴은 오른쪽 칸에서 바로 입력할 수 있습니다</div>
+                </div>
+              </div>
+              {groupedTodayRoutines.length === 0 ? (
+                <div className="section-sub">오늘 요일에 예정된 루틴이 없습니다.</div>
+              ) : (
+                groupedTodayRoutines.map(([area, list]) => {
+                  const doneCount = list.filter((r) => isRoutineDoneOn(selectedDateKey, r)).length;
+                  const statusClass =
+                    doneCount === list.length
+                      ? 'status-done'
+                      : doneCount > 0
+                        ? 'status-doing'
+                        : 'status-todo';
+                  const statusLabel =
+                    doneCount === list.length ? '완료' : doneCount > 0 ? '진행 중' : '미완료';
 
-            <div className="routine-board">
-              {activeRoutines.map((item, idx) => {
-                const done = Boolean(dayCompletions[item.id]);
-                return (
-                  <div key={item.id} className={`routine-strip tone-${item.tone}`}>
-                    <div
-                      className="routine-left"
-                      onClick={() => toggleRoutineDone(item.id)}
+                  return (
+                    <div key={area} className="area-group">
+                      <div className="area-group-head">
+                        <span className="area-badge" style={getAreaStyle(area, areas)}>
+                          {area}
+                        </span>
+                        <span className={`status-pill ${statusClass}`}>
+                          {statusLabel} ({doneCount}/{list.length})
+                        </span>
+                      </div>
+                      {list.map((r) => {
+                        const done = isRoutineDoneOn(selectedDateKey, r);
+                        const recVal = dayRecords[r.id]?.value ?? (done && r.target ? r.target : 0);
+                        return (
+                          <div key={r.id} className="routine-row">
+                            <div className="routine-check-area" onClick={() => toggleRoutineDone(r)}>
+                              <span className={`check-circle ${done ? 'done' : ''}`}>
+                                {done ? '✓' : ''}
+                              </span>
+                              <span className={`item-title ${done ? 'done' : ''}`}>{r.title}</span>
+                            </div>
+                            {(r.unit ?? '완료') !== '완료' && (
+                              <div className="inline-num-wrap">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  className="inline-num-input"
+                                  value={recVal}
+                                  onChange={(e) => updateRoutineValue(r, e.target.value)}
+                                />
+                                <span>
+                                  {r.target ? `/ ${r.target}` : ''}
+                                  {r.unit}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })
+              )}
+            </section>
+
+            <section className="card">
+              <div className="section-head">
+                <div>
+                  <h3 className="section-title">일일 목표</h3>
+                  <div className="section-sub">상태 버튼을 눌러 대기 · 진행 중 · 완료로 전환하거나 내일로 이월하세요</div>
+                </div>
+              </div>
+              {todayDailyGoals.map((g) => (
+                <div key={g.id} className="routine-row">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1 }}>
+                    <button
+                      type="button"
+                      className={`status-pill ${
+                        g.status === 'done'
+                          ? 'status-done'
+                          : g.status === 'doing'
+                            ? 'status-doing'
+                            : 'status-todo'
+                      }`}
+                      style={{ border: 'none', cursor: 'pointer' }}
+                      onClick={() => cycleDailyGoalStatus(g.id)}
                     >
-                      <span className={`check-circle ${done ? 'checked' : ''}`}>
-                        {done ? '✓' : ''}
-                      </span>
-                      <span className={`routine-title ${done ? 'done' : ''}`}>
-                        {item.title}
-                      </span>
-                    </div>
-                    <div className="routine-actions">
-                      <button
-                        type="button"
-                        className="mini-action-btn"
-                        onClick={() => handleMoveRoutineDown(idx)}
-                        title="순서 이동"
-                      >
-                        →
-                      </button>
-                      <button
-                        type="button"
-                        className="mini-action-btn"
-                        onClick={() => handleSoftDeleteRoutine(item.id)}
-                        title="삭제"
-                      >
-                        🗑
-                      </button>
-                    </div>
+                      {g.status === 'done' ? '완료' : g.status === 'doing' ? '진행 중' : '대기'}
+                    </button>
+                    <span className={`item-title ${g.status === 'done' ? 'done' : ''}`}>{g.title}</span>
+                    <span className="area-badge" style={getAreaStyle(g.area, areas)}>
+                      {g.area}
+                    </span>
                   </div>
-                );
-              })}
-            </div>
-
-            <form className="add-row" onSubmit={handleAddRoutine}>
-              <input
-                type="text"
-                className="text-input"
-                placeholder="할 일 입력..."
-                value={newRoutineText}
-                onCompositionStart={() => {
-                  isRoutineComposingRef.current = true;
-                }}
-                onCompositionEnd={(e) => {
-                  isRoutineComposingRef.current = false;
-                  setNewRoutineText(e.currentTarget.value);
-                }}
-                onChange={(e) => setNewRoutineText(e.target.value)}
-              />
-              <button type="submit" className="add-submit-btn" aria-label="추가">
-                +
-              </button>
-            </form>
-          </section>
-
-          <section className="card">
-            <div className="section-header">
-              <div>
-                <h2 className="section-title">데일리 노트</h2>
-                <div className="section-sub">상태와 기록을 차분하게 남기세요</div>
-              </div>
-              <div style={{ display: 'flex', gap: '4px' }}>
-                <button
-                  type="button"
-                  className={`tag-chip ${noteMode === 'quick' ? 'active' : ''}`}
-                  onClick={() => setNoteMode('quick')}
-                >
-                  단상
-                </button>
-                <button
-                  type="button"
-                  className={`tag-chip ${noteMode === 'reflect' ? 'active' : ''}`}
-                  onClick={() => setNoteMode('reflect')}
-                >
-                  회고 · 계획
-                </button>
-              </div>
-            </div>
-
-            <div className="mood-grid">
-              {MOOD_OPTIONS.map((mood) => (
-                <button
-                  key={mood}
-                  type="button"
-                  className={`mood-btn ${currentNote.mood === mood ? 'active' : ''}`}
-                  onClick={() => updateNoteField({ mood })}
-                >
-                  {mood}
-                </button>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button
+                      type="button"
+                      className="ghost-btn"
+                      onClick={() => carryDailyGoalTomorrow(g.id)}
+                      title="내일로 이월"
+                    >
+                      이월 →
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost-btn"
+                      onClick={() => deleteDailyGoal(g.id)}
+                      title="삭제"
+                    >
+                      삭제
+                    </button>
+                  </div>
+                </div>
               ))}
-            </div>
-
-            <div className="tag-row">
-              {TAG_OPTIONS.map((tag) => (
-                <button
-                  key={tag}
-                  type="button"
-                  className={`tag-chip ${currentNote.tags.includes(tag) ? 'active' : ''}`}
-                  onClick={() => toggleNoteTag(tag)}
-                >
-                  {tag}
-                </button>
-              ))}
-            </div>
-
-            {noteMode === 'quick' ? (
-              <>
-                <label className="field-label">오늘의 단상</label>
-                <textarea
-                  className="text-area"
-                  rows={4}
-                  placeholder="떠오르는 생각이나 짧은 메모를 남겨보세요."
-                  value={currentNote.quickNote}
-                  onChange={(e) => updateNoteField({ quickNote: e.target.value })}
-                />
-              </>
-            ) : (
-              <>
-                <label className="field-label">회고</label>
-                <textarea
-                  className="text-area"
-                  rows={3}
-                  placeholder="오늘 하루를 차분히 돌아보며 적어보세요."
-                  value={currentNote.reflection}
-                  onChange={(e) => updateNoteField({ reflection: e.target.value })}
-                />
-
-                <label className="field-label">내일 계획</label>
-                <textarea
-                  className="text-area"
-                  rows={3}
-                  placeholder="내일 우선순위를 적어두면 오늘 탭에서 바로 가져올 수 있습니다."
-                  value={currentNote.tomorrowPlan}
-                  onChange={(e) => updateNoteField({ tomorrowPlan: e.target.value })}
-                />
-              </>
-            )}
-          </section>
-        </>
-      )}
-
-      {activeTab === 'goals' && (
-        <>
-          <form className="card" onSubmit={handleAddGoal}>
-            <div className="section-header">
-              <div>
-                <h2 className="section-title">기간별 목표 추가</h2>
-                <div className="section-sub">카테고리를 고르거나 직접 입력해 목표를 등록하세요</div>
-              </div>
-            </div>
-
-            <div className="tag-row" style={{ marginBottom: '10px' }}>
-              {CATEGORY_PRESETS.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  className={`tag-chip ${goalCategory === preset ? 'active' : ''}`}
-                  onClick={() => {
-                    setGoalCategory(preset);
-                    setGoalFeedback('');
-                  }}
-                >
-                  {preset}
-                </button>
-              ))}
-            </div>
-
-            <div className="goal-form-grid">
-              <input
-                type="text"
-                className="text-input"
-                placeholder="분류 (예: 학업 · 독서)"
-                value={goalCategory}
-                onCompositionStart={() => {
-                  isGoalComposingRef.current = true;
-                }}
-                onCompositionEnd={(e) => {
-                  isGoalComposingRef.current = false;
-                  setGoalCategory(e.currentTarget.value);
-                }}
-                onChange={(e) => {
-                  setGoalCategory(e.target.value);
-                  if (goalFeedback) setGoalFeedback('');
-                }}
-              />
-              <input
-                type="text"
-                className="text-input"
-                placeholder="목표 제목 (예: 상담기법 핵심 정리)"
-                value={goalTitle}
-                onCompositionStart={() => {
-                  isGoalComposingRef.current = true;
-                }}
-                onCompositionEnd={(e) => {
-                  isGoalComposingRef.current = false;
-                  setGoalTitle(e.currentTarget.value);
-                }}
-                onChange={(e) => {
-                  setGoalTitle(e.target.value);
-                  if (goalFeedback) setGoalFeedback('');
-                }}
-              />
-            </div>
-
-            <div className="goal-date-grid">
-              <div>
-                <label className="field-label" style={{ marginTop: 0 }}>시작일</label>
+              <form className="inline-form" onSubmit={handleAddDailyGoal}>
                 <input
-                  type="date"
+                  type="text"
                   className="text-input"
-                  value={goalStart}
-                  onChange={(e) => {
-                    setGoalStart(e.target.value);
-                    if (goalFeedback) setGoalFeedback('');
-                  }}
+                  placeholder="오늘 집중할 일일 목표 입력..."
+                  value={newDailyTitle}
+                  onChange={(e) => setNewDailyTitle(e.target.value)}
                 />
+                <select
+                  className="select-input"
+                  value={newDailyArea}
+                  onChange={(e) => setNewDailyArea(e.target.value)}
+                >
+                  {areas.map((a) => (
+                    <option key={a} value={a}>
+                      {a}
+                    </option>
+                  ))}
+                </select>
+                <button type="submit" className="primary-btn">
+                  추가
+                </button>
+              </form>
+            </section>
+
+            <section className="card">
+              <div className="section-head">
+                <div>
+                  <h3 className="section-title">기간 목표</h3>
+                  <div className="section-sub">세부 과제를 체크하면 진행률이 자동으로 계산됩니다</div>
+                </div>
               </div>
-              <div>
-                <label className="field-label" style={{ marginTop: 0 }}>목표 종료일</label>
-                <input
-                  type="date"
-                  className="text-input"
-                  value={goalEnd}
-                  onChange={(e) => {
-                    setGoalEnd(e.target.value);
-                    if (goalFeedback) setGoalFeedback('');
-                  }}
-                />
-              </div>
-            </div>
-
-            {goalFeedback && (
-              <div className="goal-feedback">{goalFeedback}</div>
-            )}
-
-            <button
-              type="button"
-              className="primary-btn"
-              style={{ width: '100%', marginTop: '10px', padding: '11px 14px' }}
-              onClick={() => {
-                void submitGoalItem();
-              }}
-            >
-              목표 등록
-            </button>
-          </form>
-
-          {groupedGoals.map(([category, items]) => (
-            <section key={category} className="card">
-              <h3 className="section-title" style={{ marginBottom: '10px' }}>
-                {category}
-              </h3>
-              {items.map((goal) => {
-                const barColor = getGoalColorLevel(goal.progress);
+              {activeGoals.map((g) => {
+                const pct = getGoalProgress(g);
+                const isOverdue = !g.completed && g.endDate < todayKey;
                 return (
-                  <div key={goal.id} className="goal-item-card">
-                    <div className="goal-item-top">
-                      <span className="goal-item-title">{goal.title}</span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{ color: barColor, fontWeight: 800 }}>{goal.progress}%</span>
+                  <div key={g.id} className="goal-card">
+                    <div className="goal-top">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span className="area-badge" style={getAreaStyle(g.category, areas)}>
+                          {g.category}
+                        </span>
+                        <strong className={`item-title ${g.completed ? 'done' : ''}`}>{g.title}</strong>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {isOverdue && <span className="status-pill status-overdue">기한 경과</span>}
+                        <span className={`status-pill ${g.completed ? 'status-done' : 'status-doing'}`}>
+                          {pct}%
+                        </span>
                         <button
                           type="button"
-                          className="mini-action-btn"
-                          onClick={() => handleSoftDeleteGoal(goal.id)}
-                          title="목표 삭제"
+                          className="secondary-btn"
+                          onClick={() => toggleGoalCompleted(g.id)}
                         >
-                          🗑
+                          {g.completed ? '완료 취소' : '완료 처리'}
                         </button>
                       </div>
                     </div>
                     <div className="section-sub">
-                      기간: {goal.startDate} ~ {goal.endDate}
+                      {g.startDate} ~ {g.endDate}
+                      {g.description ? ` · ${g.description}` : ''}
                     </div>
-                    <div className="progress-track" style={{ margin: '8px 0' }}>
-                      <div
-                        className="progress-fill"
-                        style={{ width: `${goal.progress}%`, background: barColor }}
+                    <div className="progress-track">
+                      <div className="progress-fill" style={{ width: `${pct}%` }} />
+                    </div>
+                    <div className="subtask-list">
+                      {(g.subtasks ?? []).map((s) => (
+                        <label key={s.id} className="subtask-item">
+                          <input
+                            type="checkbox"
+                            checked={s.done}
+                            onChange={() => toggleGoalSubtask(g.id, s.id)}
+                          />
+                          <span style={{ textDecoration: s.done ? 'line-through' : 'none', opacity: s.done ? 0.6 : 1 }}>
+                            {s.title}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                    <div className="inline-form">
+                      <input
+                        type="text"
+                        className="text-input"
+                        placeholder="세부 과제 추가..."
+                        value={subtaskDrafts[g.id] ?? ''}
+                        onChange={(e) =>
+                          setSubtaskDrafts({ ...subtaskDrafts, [g.id]: e.target.value })
+                        }
                       />
-                    </div>
-                    <div style={{ display: 'flex', gap: '6px' }}>
                       <button
                         type="button"
                         className="secondary-btn"
-                        onClick={() => updateGoalProgress(goal.id, -10)}
+                        onClick={() => addGoalSubtask(g.id)}
                       >
-                        -10%
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary-btn"
-                        onClick={() => updateGoalProgress(goal.id, 10)}
-                      >
-                        +10%
+                        과제 추가
                       </button>
                     </div>
                   </div>
                 );
               })}
             </section>
-          ))}
-        </>
-      )}
 
-      {activeTab === 'calendar' && (
-        <section className="card">
-          <div className="section-header">
-            <div>
-              <h2 className="section-title">날짜별 기록 조회</h2>
-              <div className="section-sub">Asia/Seoul 기준 날짜 선택</div>
-            </div>
-            <button
-              type="button"
-              className="secondary-btn"
-              onClick={() => setSelectedDateKey(todayKey)}
-            >
-              오늘로 이동
-            </button>
-          </div>
-          <input
-            type="date"
-            className="text-input"
-            value={selectedDateKey}
-            onChange={(e) => {
-              if (e.target.value) setSelectedDateKey(e.target.value);
-            }}
-            style={{ marginBottom: '12px' }}
-          />
-          <div className="section-sub">
-            선택된 날짜({formatSeoulDisplayDate(selectedDateKey)})의 완료율:{' '}
-            <strong>{completionPct}%</strong> ({completedCount}/{activeRoutines.length})
-          </div>
-          {currentNote.reflection && (
-            <div className="calendar-preview-box">
-              <strong>회고:</strong> {currentNote.reflection}
-            </div>
-          )}
-          <div style={{ marginTop: '12px' }}>
-            <button
-              type="button"
-              className="primary-btn"
-              onClick={() => setActiveTab('today')}
-            >
-              선택한 날짜의 오늘 탭 열기
-            </button>
-          </div>
-        </section>
-      )}
-
-      {activeTab === 'summary' && (
-        <section className="card">
-          <h2 className="section-title" style={{ marginBottom: '8px' }}>
-            요약 및 데이터 안전 관리 ({APP_VERSION})
-          </h2>
-          <p style={{ fontSize: '14px', color: 'var(--text-muted)', marginTop: 0 }}>
-            활성 루틴 {activeRoutines.length}개 · 연속 실천 {streakDays}일 · 목표 {activeGoals.length}개
-          </p>
-          <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-            최근 백업: {dataset.lastBackupAt ?? '아직 없음'} · 최근 동기화:{' '}
-            {dataset.lastSyncedAt ?? '로컬 전용'}
-          </p>
-
-          <div style={{ marginTop: '14px' }}>
-            <div className="field-label" style={{ marginTop: 0 }}>화면 테마 선택</div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-              {THEME_OPTIONS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  className={`tag-chip ${currentTheme === t.id ? 'active' : ''}`}
-                  onClick={() => handleChangeTheme(t.id)}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '16px' }}>
-            <button type="button" className="primary-btn" onClick={handleExportBackup}>
-              JSON 백업 다운로드
-            </button>
-            <button
-              type="button"
-              className="secondary-btn"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              JSON 백업 파일 복원
-            </button>
-            <button
-              type="button"
-              className="secondary-btn"
-              onClick={() => setShowSyncModal(true)}
-            >
-              Firebase 클라우드 동기화
-            </button>
-          </div>
-        </section>
-      )}
-
-      {showSyncModal && (
-        <div className="modal-backdrop" onClick={() => setShowSyncModal(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <h3 className="section-title" style={{ marginBottom: '8px' }}>
-              클라우드 동기화 및 복원 ({APP_VERSION})
-            </h3>
-            <p className="section-sub" style={{ marginBottom: '12px' }}>
-              iPhone · Android · PC에서 같은 Firebase URL과 데이터 경로를 사용하면 자동 병합됩니다.
-            </p>
-            <label className="field-label">Firebase Realtime Database URL</label>
-            <input
-              type="url"
-              className="text-input"
-              placeholder={DEFAULT_DATABASE_URL}
-              value={cloudCfg.databaseUrl}
-              onChange={(e) => setCloudCfg({ ...cloudCfg, databaseUrl: e.target.value })}
-            />
-            <label className="field-label">데이터 경로</label>
-            <input
-              type="text"
-              className="text-input"
-              placeholder={DEFAULT_SYNC_PATH}
-              value={cloudCfg.syncPath}
-              onChange={(e) => setCloudCfg({ ...cloudCfg, syncPath: e.target.value })}
-            />
-            <label className="sync-checkbox-row">
-              <input
-                type="checkbox"
-                checked={cloudCfg.autoSync}
-                onChange={(e) => setCloudCfg({ ...cloudCfg, autoSync: e.target.checked })}
+            <section className="card">
+              <div className="section-head">
+                <h3 className="section-title">데일리 노트</h3>
+              </div>
+              <div className="chip-row" style={{ marginBottom: 8 }}>
+                {MOOD_OPTIONS.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`chip-btn ${currentNote.mood === m ? 'active' : ''}`}
+                    onClick={() => updateNoteField({ mood: m })}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+              <div className="chip-row" style={{ marginBottom: 10 }}>
+                {TAG_OPTIONS.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    className={`chip-btn ${currentNote.tags.includes(t) ? 'active' : ''}`}
+                    onClick={() => {
+                      const exists = currentNote.tags.includes(t);
+                      const nextTags = exists
+                        ? currentNote.tags.filter((x) => x !== t)
+                        : [...currentNote.tags, t];
+                      void updateNoteField({ tags: nextTags });
+                    }}
+                  >
+                    #{t}
+                  </button>
+                ))}
+              </div>
+              <textarea
+                className="text-area"
+                rows={3}
+                placeholder="오늘의 회고나 기록을 남겨보세요."
+                value={currentNote.reflection}
+                onChange={(e) => updateNoteField({ reflection: e.target.value })}
               />
-              앱 시작 시 자동 동기화
-            </label>
-            <div className="modal-footer-actions">
+            </section>
+          </>
+        )}
+
+        {/* 2. 목표 관리 */}
+        {activeTab === 'goals' && (
+          <>
+            <section className="card">
+              <h3 className="section-title" style={{ marginBottom: 8 }}>
+                영역 관리
+              </h3>
+              <div className="chip-row" style={{ marginBottom: 10 }}>
+                {areas.map((a) => (
+                  <span key={a} className="area-badge" style={getAreaStyle(a, areas)}>
+                    {a}
+                  </span>
+                ))}
+              </div>
+              <form className="inline-form" onSubmit={handleAddArea}>
+                <input
+                  type="text"
+                  className="text-input"
+                  placeholder="새 영역 이름 (예: 재테크, 자격증)"
+                  value={newAreaName}
+                  onChange={(e) => setNewAreaName(e.target.value)}
+                />
+                <button type="submit" className="primary-btn">
+                  영역 추가
+                </button>
+              </form>
+            </section>
+
+            <section className="card">
+              <h3 className="section-title" style={{ marginBottom: 8 }}>
+                루틴 목표 추가 / 관리
+              </h3>
+              <form onSubmit={handleAddRoutine} style={{ display: 'grid', gap: 8, marginBottom: 12 }}>
+                <div className="inline-form" style={{ marginTop: 0 }}>
+                  <input
+                    type="text"
+                    className="text-input"
+                    placeholder="루틴 이름 (예: 영어 쉐도잉)"
+                    value={newRoutineTitle}
+                    onChange={(e) => setNewRoutineTitle(e.target.value)}
+                  />
+                  <select
+                    className="select-input"
+                    value={newRoutineArea}
+                    onChange={(e) => setNewRoutineArea(e.target.value)}
+                  >
+                    {areas.map((a) => (
+                      <option key={a} value={a}>
+                        {a}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="inline-form" style={{ marginTop: 0 }}>
+                  <select
+                    className="select-input"
+                    value={newRoutineUnit}
+                    onChange={(e) => setNewRoutineUnit(e.target.value as RoutineUnit)}
+                  >
+                    <option value="분">분</option>
+                    <option value="회">회</option>
+                    <option value="완료">완료 체크</option>
+                  </select>
+                  {newRoutineUnit !== '완료' && (
+                    <input
+                      type="number"
+                      className="text-input"
+                      placeholder="목표 수치"
+                      value={newRoutineTarget}
+                      onChange={(e) => setNewRoutineTarget(e.target.value)}
+                    />
+                  )}
+                  <button type="submit" className="primary-btn">
+                    루틴 등록
+                  </button>
+                </div>
+                <div className="chip-row">
+                  {WEEKDAYS.map((wd, idx) => {
+                    const active = newRoutineDays.includes(idx);
+                    return (
+                      <button
+                        key={wd}
+                        type="button"
+                        className={`chip-btn ${active ? 'active' : ''}`}
+                        onClick={() =>
+                          setNewRoutineDays(
+                            active
+                              ? newRoutineDays.filter((d) => d !== idx)
+                              : [...newRoutineDays, idx].sort((a, b) => a - b)
+                          )
+                        }
+                      >
+                        {wd}
+                      </button>
+                    );
+                  })}
+                </div>
+              </form>
+
+              {activeRoutines.map((r) => (
+                <div key={r.id} className="routine-row">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span className="area-badge" style={getAreaStyle(r.area || '기타', areas)}>
+                      {r.area || '기타'}
+                    </span>
+                    <span className="item-title">{r.title}</span>
+                    <span className="section-sub">
+                      {(r.unit ?? '완료') === '완료' ? '완료 체크' : `${r.target ?? 0}${r.unit}`}
+                    </span>
+                  </div>
+                  <button type="button" className="ghost-btn" onClick={() => deleteRoutine(r.id)}>
+                    삭제
+                  </button>
+                </div>
+              ))}
+            </section>
+
+            <section className="card">
+              <h3 className="section-title" style={{ marginBottom: 8 }}>
+                기간 목표 등록
+              </h3>
+              <form onSubmit={handleAddPeriodGoal} style={{ display: 'grid', gap: 8, marginBottom: 12 }}>
+                <div className="inline-form" style={{ marginTop: 0 }}>
+                  <select
+                    className="select-input"
+                    value={newGoalCategory}
+                    onChange={(e) => setNewGoalCategory(e.target.value)}
+                  >
+                    {areas.map((a) => (
+                      <option key={a} value={a}>
+                        {a}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    className="text-input"
+                    placeholder="기간 목표 제목"
+                    value={newGoalTitle}
+                    onChange={(e) => setNewGoalTitle(e.target.value)}
+                  />
+                </div>
+                <input
+                  type="text"
+                  className="text-input"
+                  placeholder="간단한 설명 (선택)"
+                  value={newGoalDesc}
+                  onChange={(e) => setNewGoalDesc(e.target.value)}
+                />
+                <div className="inline-form" style={{ marginTop: 0 }}>
+                  <input
+                    type="date"
+                    className="text-input"
+                    value={newGoalStart}
+                    onChange={(e) => setNewGoalStart(e.target.value)}
+                  />
+                  <input
+                    type="date"
+                    className="text-input"
+                    value={newGoalEnd}
+                    onChange={(e) => setNewGoalEnd(e.target.value)}
+                  />
+                  <button type="submit" className="primary-btn">
+                    등록
+                  </button>
+                </div>
+              </form>
+              {activeGoals.map((g) => (
+                <div key={g.id} className="routine-row">
+                  <div>
+                    <span className="area-badge" style={getAreaStyle(g.category, areas)}>
+                      {g.category}
+                    </span>{' '}
+                    <span className="item-title">{g.title}</span>
+                    <div className="section-sub">
+                      {g.startDate} ~ {g.endDate} ({getGoalProgress(g)}%)
+                    </div>
+                  </div>
+                  <button type="button" className="ghost-btn" onClick={() => deleteGoal(g.id)}>
+                    삭제
+                  </button>
+                </div>
+              ))}
+            </section>
+          </>
+        )}
+
+        {/* 3. 달력 기록 */}
+        {activeTab === 'calendar' && (
+          <section className="card">
+            <div className="section-head">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => {
+                    if (calMonth === 1) {
+                      setCalYear(calYear - 1);
+                      setCalMonth(12);
+                    } else {
+                      setCalMonth(calMonth - 1);
+                    }
+                  }}
+                >
+                  ‹
+                </button>
+                <h3 className="section-title">
+                  {calYear}년 {calMonth}월
+                </h3>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => {
+                    if (calMonth === 12) {
+                      setCalYear(calYear + 1);
+                      setCalMonth(1);
+                    } else {
+                      setCalMonth(calMonth + 1);
+                    }
+                  }}
+                >
+                  ›
+                </button>
+              </div>
               <button
                 type="button"
                 className="secondary-btn"
                 onClick={() => {
-                  const resetCfg: CloudConfig = {
-                    databaseUrl: DEFAULT_DATABASE_URL,
-                    syncPath: DEFAULT_SYNC_PATH,
-                    autoSync: true,
-                  };
-                  setCloudCfg(resetCfg);
-                  saveCloudConfig(resetCfg);
+                  setSelectedDateKey(todayKey);
+                  setCalYear(Number(todayKey.slice(0, 4)));
+                  setCalMonth(Number(todayKey.slice(5, 7)));
                 }}
               >
-                기본값 복원
+                오늘로 이동
               </button>
+            </div>
+            <div className="calendar-grid">
+              {WEEKDAYS.map((wd) => (
+                <div key={wd} className="cal-head">
+                  {wd}
+                </div>
+              ))}
+              {calendarCells.map((cell, idx) =>
+                cell ? (
+                  <div
+                    key={cell.dateKey}
+                    className={`cal-cell ${cell.dateKey === selectedDateKey ? 'selected' : ''}`}
+                    onClick={() => {
+                      setSelectedDateKey(cell.dateKey);
+                      setActiveTab('today');
+                    }}
+                  >
+                    <div className="cal-day-num">{cell.day}</div>
+                    <div>
+                      <div className="progress-track" style={{ height: 4, margin: '4px 0 2px' }}>
+                        <div className="progress-fill" style={{ width: `${cell.pct}%` }} />
+                      </div>
+                      <div className="cal-pct">{cell.pct}%</div>
+                    </div>
+                  </div>
+                ) : (
+                  <div key={`empty-${idx}`} className="cal-cell empty" />
+                )
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* 4. 통계 분석 */}
+        {activeTab === 'summary' && (
+          <section className="card">
+            <h3 className="section-title" style={{ marginBottom: 10 }}>
+              최근 7일 루틴 달성 추이
+            </h3>
+            {weeklyStats.map((row) => (
+              <div key={row.dateKey} style={{ marginBottom: 10 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+                  <strong>{row.label}</strong>
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    {row.done}/{row.total} ({row.pct}%)
+                  </span>
+                </div>
+                <div className="progress-track" style={{ margin: '4px 0' }}>
+                  <div className="progress-fill" style={{ width: `${row.pct}%` }} />
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
+
+        {/* 5. 환경 설정 */}
+        {activeTab === 'settings' && (
+          <>
+            <section className="card">
+              <h3 className="section-title" style={{ marginBottom: 10 }}>
+                화면 테마 선택
+              </h3>
+              <div style={{ display: 'grid', gap: 8 }}>
+                {THEME_OPTIONS.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`routine-row ${currentTheme === t.id ? '' : ''}`}
+                    style={{
+                      cursor: 'pointer',
+                      borderColor: currentTheme === t.id ? 'var(--accent-primary)' : 'var(--border)',
+                      background: currentTheme === t.id ? 'var(--accent-primary-soft)' : 'var(--bg)',
+                    }}
+                    onClick={() => commitDataset({ ...dataset, theme: t.id })}
+                  >
+                    <div style={{ textAlign: 'left' }}>
+                      <div className="item-title">{t.label}</div>
+                      <div className="section-sub">{t.desc}</div>
+                    </div>
+                    {currentTheme === t.id && <span className="status-pill status-done">적용됨</span>}
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            <section className="card">
+              <h3 className="section-title" style={{ marginBottom: 8 }}>
+                데이터 백업 및 Firebase 동기화
+              </h3>
+              <p className="section-sub" style={{ marginBottom: 12 }}>
+                최근 백업: {dataset.lastBackupAt ?? '없음'} · 최근 동기화: {dataset.lastSyncedAt ?? '로컬 전용'}
+              </p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                <button type="button" className="primary-btn" onClick={() => setShowSyncModal(true)}>
+                  Firebase 클라우드 설정
+                </button>
+                <button type="button" className="secondary-btn" onClick={handleExportBackup}>
+                  JSON 백업 내보내기
+                </button>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  JSON 백업 복원
+                </button>
+              </div>
+            </section>
+          </>
+        )}
+      </main>
+
+      {/* Mobile Bottom Nav */}
+      <nav className="bottom-nav">
+        {NAV_ITEMS.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            className={`nav-btn ${activeTab === item.key ? 'active' : ''}`}
+            onClick={() => setActiveTab(item.key)}
+          >
+            <span>{item.icon}</span>
+            <span>{item.label.replace('의 실천', '').replace(' 관리', '').replace(' 기록', '').replace(' 분석', '')}</span>
+          </button>
+        ))}
+      </nav>
+
+      {/* Firebase Sync Modal */}
+      {showSyncModal && (
+        <div className="modal-backdrop" onClick={() => setShowSyncModal(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h3 className="section-title" style={{ marginBottom: 6 }}>
+              Firebase 클라우드 동기화 ({APP_VERSION})
+            </h3>
+            <p className="section-sub" style={{ marginBottom: 12 }}>
+              iPhone · Android · PC에서 동일한 URL과 경로를 사용하면 자동 병합됩니다.
+            </p>
+            <div style={{ display: 'grid', gap: 8 }}>
+              <label style={{ fontSize: 12, fontWeight: 700 }}>Firebase Realtime Database URL</label>
+              <input
+                type="url"
+                className="text-input"
+                value={cloudCfg.databaseUrl}
+                onChange={(e) => setCloudCfg({ ...cloudCfg, databaseUrl: e.target.value })}
+                placeholder={DEFAULT_DATABASE_URL}
+              />
+              <label style={{ fontSize: 12, fontWeight: 700 }}>데이터 경로</label>
+              <input
+                type="text"
+                className="text-input"
+                value={cloudCfg.syncPath}
+                onChange={(e) => setCloudCfg({ ...cloudCfg, syncPath: e.target.value })}
+                placeholder={DEFAULT_SYNC_PATH}
+              />
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={cloudCfg.autoSync}
+                  onChange={(e) => setCloudCfg({ ...cloudCfg, autoSync: e.target.checked })}
+                />
+                앱 시작 시 자동 동기화
+              </label>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
               <button
                 type="button"
                 className="secondary-btn"
@@ -956,9 +1352,7 @@ export default function App() {
                 type="button"
                 className="primary-btn"
                 disabled={syncing}
-                onClick={() => {
-                  void handleManualCloudSync();
-                }}
+                onClick={() => void handleManualCloudSync()}
               >
                 {syncing ? '동기화 중...' : '저장 및 지금 동기화'}
               </button>
@@ -966,26 +1360,6 @@ export default function App() {
           </div>
         </div>
       )}
-
-      <nav className="floating-dock" aria-label="하단 탭">
-        {(
-          [
-            ['today', '오늘'],
-            ['goals', '목표'],
-            ['calendar', '달력'],
-            ['summary', '요약'],
-          ] as [TabKey, string][]
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            className={`dock-btn ${activeTab === key ? 'active' : ''}`}
-            onClick={() => setActiveTab(key)}
-          >
-            {label}
-          </button>
-        ))}
-      </nav>
     </div>
   );
 }

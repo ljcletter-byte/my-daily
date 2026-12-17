@@ -3,11 +3,15 @@ import type {
   BackupEnvelope,
   CloudConfig,
   DailyCompletionMap,
+  DailyGoalItem,
   DailyNote,
+  DailyRoutineRecordMap,
   GoalItem,
+  GoalSubtask,
   MoodType,
   MyDailyDataset,
   RoutineItem,
+  RoutineUnit,
   ThemePreset,
 } from './types';
 
@@ -22,7 +26,8 @@ export const DEFAULT_DATABASE_URL =
   'https://my-daily-f9676-default-rtdb.asia-southeast1.firebasedatabase.app';
 export const DEFAULT_SYNC_PATH = 'my-daily/primary';
 
-// Legacy keys scanned during automatic recovery migration
+export const DEFAULT_AREAS = ['영어공부', '운동', '독서', '생활', '기타'];
+
 const LEGACY_KEYS = [
   'my-daily-data',
   'mydaily_data',
@@ -33,6 +38,7 @@ const LEGACY_KEYS = [
 
 const VALID_MOODS: MoodType[] = ['명료함', '안정', '평온', '침잠', '소모'];
 const VALID_THEMES: ThemePreset[] = ['ivory-lavender', 'forest-calm', 'warm-sand'];
+const VALID_UNITS: RoutineUnit[] = ['분', '회', '완료'];
 
 function parseTimestamp(val: unknown, fallback: number): number {
   if (typeof val === 'number' && Number.isFinite(val) && val > 0) return val;
@@ -57,22 +63,42 @@ export function normalizeTheme(val: unknown): ThemePreset {
   return 'ivory-lavender';
 }
 
+function normalizeUnit(val: unknown): RoutineUnit {
+  if (typeof val === 'string' && (VALID_UNITS as string[]).includes(val)) {
+    return val as RoutineUnit;
+  }
+  return '완료';
+}
+
+function normalizeDaysOfWeek(val: unknown): number[] {
+  if (Array.isArray(val)) {
+    const cleaned = val
+      .map((n) => Number(n))
+      .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
+    if (cleaned.length > 0) return Array.from(new Set(cleaned)).sort((a, b) => a - b);
+  }
+  return [0, 1, 2, 3, 4, 5, 6];
+}
+
 export function createDefaultDataset(): MyDailyDataset {
   const now = Date.now();
   const today = getSeoulDateKey();
   const defaultRoutines: RoutineItem[] = [
-    { id: 'r-1', title: '하루 감사 1줄', tone: 'sand', order: 0, createdAt: now, updatedAt: now, deletedAt: null },
-    { id: 'r-2', title: '팔굽혀펴기 10개', tone: 'mint', order: 1, createdAt: now, updatedAt: now, deletedAt: null },
-    { id: 'r-3', title: '듀오링고(Duolingo)', tone: 'sky', order: 2, createdAt: now, updatedAt: now, deletedAt: null },
-    { id: 'r-4', title: '스픽(SPEAK)', tone: 'lavender', order: 3, createdAt: now, updatedAt: now, deletedAt: null },
-    { id: 'r-5', title: '하루독서', tone: 'ivory', order: 4, createdAt: now, updatedAt: now, deletedAt: null },
-    { id: 'r-6', title: '훌라후프(5분)', tone: 'mint', order: 5, createdAt: now, updatedAt: now, deletedAt: null },
-    { id: 'r-7', title: '어머니에게 전화하기', tone: 'sky', order: 6, createdAt: now, updatedAt: now, deletedAt: null },
+    { id: 'r-1', title: '하루 감사 1줄', area: '생활', unit: '완료', target: null, daysOfWeek: [0,1,2,3,4,5,6], tone: 'sand', order: 0, createdAt: now, updatedAt: now, deletedAt: null },
+    { id: 'r-2', title: '팔굽혀펴기', area: '운동', unit: '회', target: 30, daysOfWeek: [0,1,2,3,4,5,6], tone: 'mint', order: 1, createdAt: now, updatedAt: now, deletedAt: null },
+    { id: 'r-3', title: '듀오링고(Duolingo)', area: '영어공부', unit: '분', target: 15, daysOfWeek: [0,1,2,3,4,5,6], tone: 'sky', order: 2, createdAt: now, updatedAt: now, deletedAt: null },
+    { id: 'r-4', title: '스픽(SPEAK)', area: '영어공부', unit: '분', target: 20, daysOfWeek: [1,2,3,4,5], tone: 'lavender', order: 3, createdAt: now, updatedAt: now, deletedAt: null },
+    { id: 'r-5', title: '하루독서', area: '독서', unit: '분', target: 30, daysOfWeek: [0,1,2,3,4,5,6], tone: 'ivory', order: 4, createdAt: now, updatedAt: now, deletedAt: null },
+    { id: 'r-6', title: '훌라후프', area: '운동', unit: '분', target: 5, daysOfWeek: [0,1,2,3,4,5,6], tone: 'mint', order: 5, createdAt: now, updatedAt: now, deletedAt: null },
+    { id: 'r-7', title: '어머니에게 전화하기', area: '생활', unit: '완료', target: null, daysOfWeek: [0,2,4,6], tone: 'sky', order: 6, createdAt: now, updatedAt: now, deletedAt: null },
   ];
 
   return {
+    areas: [...DEFAULT_AREAS],
     routines: defaultRoutines,
     completions: { [today]: {} },
+    routineRecords: { [today]: {} },
+    dailyGoals: [],
     notes: {
       [today]: {
         dateKey: today,
@@ -87,22 +113,31 @@ export function createDefaultDataset(): MyDailyDataset {
     goals: [
       {
         id: 'g-1',
-        category: '학업 · 독서',
+        category: '독서',
         title: '매주 학술 논문 1편 완독 및 요약 정리',
+        description: '핵심 방법론과 결론을 노트로 정리합니다.',
         startDate: today,
         endDate: '2026-12-31',
         progress: 40,
+        subtasks: [
+          { id: 'st-1', title: '이번 주 논문 선정 및 초독', done: true },
+          { id: 'st-2', title: '핵심 요약 3줄 정리', done: false },
+        ],
+        completed: false,
         createdAt: now,
         updatedAt: now,
         deletedAt: null,
       },
       {
         id: 'g-2',
-        category: '건강 루틴',
+        category: '운동',
         title: '매일 팔굽혀펴기 & 훌라후프 5분 유지 (박동일지)',
+        description: '무리하지 않고 꾸준한 습관을 유지합니다.',
         startDate: today,
         endDate: '2026-12-31',
         progress: 70,
+        subtasks: [],
+        completed: false,
         createdAt: now,
         updatedAt: now,
         deletedAt: null,
@@ -113,10 +148,6 @@ export function createDefaultDataset(): MyDailyDataset {
   };
 }
 
-/**
- * Normalizes both v0.9.8+ datasets and legacy v0.9.7 payloads
- * (such as { dataset: { goals, tasksByDate, journalsByDate, settings } })
- */
 export function normalizeDataset(raw: unknown): MyDailyDataset {
   const base = createDefaultDataset();
   if (!raw || typeof raw !== 'object') return base;
@@ -132,6 +163,10 @@ export function normalizeDataset(raw: unknown): MyDailyDataset {
   const obj: Record<string, unknown> = nestedDataset ? { ...root, ...nestedDataset } : root;
   const fallbackTs = parseTimestamp(obj.updatedAt ?? root.updatedAt, Date.now());
 
+  const areas = Array.isArray(obj.areas) && obj.areas.length > 0
+    ? Array.from(new Set(obj.areas.map((a) => String(a).trim()).filter(Boolean)))
+    : [...DEFAULT_AREAS];
+
   const routines: RoutineItem[] = Array.isArray(obj.routines)
     ? obj.routines.map((r, idx) => {
         const item = (r ?? {}) as Record<string, unknown>;
@@ -139,6 +174,10 @@ export function normalizeDataset(raw: unknown): MyDailyDataset {
         return {
           id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `r-migrated-${idx}`,
           title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : '루틴 항목',
+          area: typeof item.area === 'string' && item.area.trim() ? item.area.trim() : '기타',
+          unit: normalizeUnit(item.unit),
+          target: typeof item.target === 'number' && Number.isFinite(item.target) && item.target > 0 ? item.target : null,
+          daysOfWeek: normalizeDaysOfWeek(item.daysOfWeek),
           tone: (['ivory', 'mint', 'sky', 'lavender', 'sand'].includes(String(item.tone))
             ? item.tone
             : 'ivory') as RoutineItem['tone'],
@@ -165,37 +204,48 @@ export function normalizeDataset(raw: unknown): MyDailyDataset {
     }
   }
 
-  // Legacy v0.9.7 tasksByDate support
-  if (obj.tasksByDate && typeof obj.tasksByDate === 'object') {
-    for (const [dateKey, tasksVal] of Object.entries(obj.tasksByDate as Record<string, unknown>)) {
-      completions[dateKey] = completions[dateKey] ?? {};
-      if (Array.isArray(tasksVal)) {
-        tasksVal.forEach((taskItem, idx) => {
-          if (!taskItem || typeof taskItem !== 'object') return;
-          const t = taskItem as Record<string, unknown>;
-          const tid = typeof t.id === 'string' && t.id ? t.id : `legacy-task-${dateKey}-${idx}`;
-          const done = Boolean(t.completed ?? t.done ?? t.isCompleted);
-          completions[dateKey][tid] = done;
-          const title = typeof t.title === 'string' ? t.title.trim() : '';
-          if (title && !routines.some((r) => r.id === tid || r.title === title)) {
-            routines.push({
-              id: tid,
-              title,
-              tone: 'ivory',
-              order: routines.length,
-              createdAt: fallbackTs,
-              updatedAt: fallbackTs,
-              deletedAt: null,
-            });
-          }
-        });
-      } else if (tasksVal && typeof tasksVal === 'object') {
-        for (const [tid, done] of Object.entries(tasksVal as Record<string, unknown>)) {
-          completions[dateKey][tid] = Boolean(done);
-        }
+  const routineRecords: DailyRoutineRecordMap = {};
+  if (obj.routineRecords && typeof obj.routineRecords === 'object') {
+    for (const [dateKey, dayVal] of Object.entries(obj.routineRecords as Record<string, unknown>)) {
+      if (!dayVal || typeof dayVal !== 'object') continue;
+      const cleanDay: DailyRoutineRecordMap[string] = {};
+      for (const [rid, entryVal] of Object.entries(dayVal as Record<string, unknown>)) {
+        if (!entryVal || typeof entryVal !== 'object') continue;
+        const e = entryVal as Record<string, unknown>;
+        cleanDay[rid] = {
+          value: typeof e.value === 'number' && Number.isFinite(e.value) ? Math.max(0, e.value) : 0,
+          done: Boolean(e.done),
+          updatedAt: parseTimestamp(e.updatedAt, fallbackTs),
+        };
       }
+      routineRecords[dateKey] = cleanDay;
     }
   }
+
+  const dailyGoals: DailyGoalItem[] = Array.isArray(obj.dailyGoals)
+    ? obj.dailyGoals.map((g, idx) => {
+        const item = (g ?? {}) as Record<string, unknown>;
+        const createdAt = parseTimestamp(item.createdAt, fallbackTs);
+        const status =
+          item.status === 'doing' || item.status === 'done' || item.status === 'todo'
+            ? item.status
+            : 'todo';
+        return {
+          id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `dg-migrated-${idx}`,
+          dateKey: typeof item.dateKey === 'string' && item.dateKey.trim() ? item.dateKey.trim() : getSeoulDateKey(),
+          title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : '일일 목표',
+          area: typeof item.area === 'string' && item.area.trim() ? item.area.trim() : '기타',
+          status,
+          carriedFrom: typeof item.carriedFrom === 'string' ? item.carriedFrom : undefined,
+          createdAt,
+          updatedAt: parseTimestamp(item.updatedAt, createdAt),
+          deletedAt:
+            typeof item.deletedAt === 'number' && Number.isFinite(item.deletedAt)
+              ? item.deletedAt
+              : null,
+        };
+      })
+    : [];
 
   const notes: Record<string, DailyNote> = {};
   if (obj.notes && typeof obj.notes === 'object') {
@@ -214,47 +264,6 @@ export function normalizeDataset(raw: unknown): MyDailyDataset {
     }
   }
 
-  // Legacy v0.9.7 journalsByDate support
-  if (obj.journalsByDate && typeof obj.journalsByDate === 'object') {
-    for (const [dateKey, jVal] of Object.entries(obj.journalsByDate as Record<string, unknown>)) {
-      if (!jVal || typeof jVal !== 'object') continue;
-      const j = jVal as Record<string, unknown>;
-      const existing = notes[dateKey];
-      const reflectionText =
-        typeof j.reflection === 'string'
-          ? j.reflection
-          : typeof j.content === 'string'
-            ? j.content
-            : typeof j.body === 'string'
-              ? j.body
-              : '';
-      const quickText =
-        typeof j.quickNote === 'string'
-          ? j.quickNote
-          : typeof j.note === 'string'
-            ? j.note
-            : '';
-      const planText =
-        typeof j.tomorrowPlan === 'string'
-          ? j.tomorrowPlan
-          : typeof j.plan === 'string'
-            ? j.plan
-            : '';
-
-      if (!existing) {
-        notes[dateKey] = {
-          dateKey,
-          mood: normalizeMood(j.mood),
-          tags: Array.isArray(j.tags) ? j.tags.map(String).filter(Boolean) : [],
-          quickNote: quickText,
-          reflection: reflectionText,
-          tomorrowPlan: planText,
-          updatedAt: parseTimestamp(j.updatedAt, fallbackTs),
-        };
-      }
-    }
-  }
-
   const goals: GoalItem[] = Array.isArray(obj.goals)
     ? obj.goals.map((g, idx) => {
         const item = (g ?? {}) as Record<string, unknown>;
@@ -268,26 +277,36 @@ export function normalizeDataset(raw: unknown): MyDailyDataset {
         const startDate =
           typeof item.startDate === 'string' && item.startDate.trim()
             ? item.startDate.trim()
-            : typeof item.start === 'string' && item.start.trim()
-              ? item.start.trim()
-              : getSeoulDateKey();
+            : getSeoulDateKey();
         const endDate =
           typeof item.endDate === 'string' && item.endDate.trim()
             ? item.endDate.trim()
-            : typeof item.end === 'string' && item.end.trim()
-              ? item.end.trim()
-              : '2026-12-31';
+            : '2026-12-31';
+        const subtasks: GoalSubtask[] = Array.isArray(item.subtasks)
+          ? item.subtasks.map((st, sIdx) => {
+              const s = (st ?? {}) as Record<string, unknown>;
+              return {
+                id: typeof s.id === 'string' && s.id.trim() ? s.id.trim() : `st-${idx}-${sIdx}`,
+                title: typeof s.title === 'string' ? s.title : '',
+                done: Boolean(s.done),
+              };
+            })
+          : [];
 
         return {
           id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `g-migrated-${idx}`,
           category:
             typeof item.category === 'string' && item.category.trim()
               ? item.category.trim()
-              : '일반 목표',
+              : '기타',
           title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : '목표 항목',
+          description: typeof item.description === 'string' ? item.description : '',
           startDate,
           endDate,
           progress: Math.max(0, Math.min(100, Math.round(rawProgress))),
+          subtasks,
+          completed: Boolean(item.completed),
+          completedAt: typeof item.completedAt === 'string' ? item.completedAt : undefined,
           createdAt,
           updatedAt: parseTimestamp(item.updatedAt, createdAt),
           deletedAt:
@@ -298,29 +317,24 @@ export function normalizeDataset(raw: unknown): MyDailyDataset {
       })
     : base.goals;
 
-  const settingsObj =
-    obj.settings && typeof obj.settings === 'object'
-      ? (obj.settings as Record<string, unknown>)
-      : null;
-
   return {
+    areas,
     routines,
     completions,
+    routineRecords,
+    dailyGoals,
     notes,
     goals,
-    theme: normalizeTheme(obj.theme ?? settingsObj?.theme),
+    theme: normalizeTheme(obj.theme),
     lastBackupAt: typeof obj.lastBackupAt === 'string' ? obj.lastBackupAt : undefined,
-    lastSyncedAt:
-      typeof obj.lastSyncedAt === 'string'
-        ? obj.lastSyncedAt
-        : typeof root.updatedAt === 'string'
-          ? root.updatedAt
-          : undefined,
+    lastSyncedAt: typeof obj.lastSyncedAt === 'string' ? obj.lastSyncedAt : undefined,
     updatedAt: fallbackTs,
   };
 }
 
 export function mergeDatasets(local: MyDailyDataset, remote: MyDailyDataset): MyDailyDataset {
+  const areaSet = new Set<string>([...(remote.areas ?? DEFAULT_AREAS), ...(local.areas ?? DEFAULT_AREAS)]);
+
   const routineMap = new Map<string, RoutineItem>();
   for (const r of [...remote.routines, ...local.routines]) {
     const prev = routineMap.get(r.id);
@@ -335,15 +349,17 @@ export function mergeDatasets(local: MyDailyDataset, remote: MyDailyDataset): My
     } else if (prevDeleted > rDeleted && prevDeleted >= r.updatedAt) {
       routineMap.set(r.id, prev);
     } else if (r.updatedAt >= prev.updatedAt) {
-      routineMap.set(r.id, {
-        ...r,
-        deletedAt: r.deletedAt ?? prev.deletedAt ?? null,
-      });
+      routineMap.set(r.id, { ...r, deletedAt: r.deletedAt ?? prev.deletedAt ?? null });
     } else {
-      routineMap.set(r.id, {
-        ...prev,
-        deletedAt: prev.deletedAt ?? r.deletedAt ?? null,
-      });
+      routineMap.set(r.id, { ...prev, deletedAt: prev.deletedAt ?? r.deletedAt ?? null });
+    }
+  }
+
+  const dailyGoalMap = new Map<string, DailyGoalItem>();
+  for (const dg of [...(remote.dailyGoals ?? []), ...(local.dailyGoals ?? [])]) {
+    const prev = dailyGoalMap.get(dg.id);
+    if (!prev || dg.updatedAt >= prev.updatedAt) {
+      dailyGoalMap.set(dg.id, dg);
     }
   }
 
@@ -361,23 +377,14 @@ export function mergeDatasets(local: MyDailyDataset, remote: MyDailyDataset): My
     } else if (prevDeleted > gDeleted && prevDeleted >= g.updatedAt) {
       goalMap.set(g.id, prev);
     } else if (g.updatedAt >= prev.updatedAt) {
-      goalMap.set(g.id, {
-        ...g,
-        deletedAt: g.deletedAt ?? prev.deletedAt ?? null,
-      });
+      goalMap.set(g.id, { ...g, deletedAt: g.deletedAt ?? prev.deletedAt ?? null });
     } else {
-      goalMap.set(g.id, {
-        ...prev,
-        deletedAt: prev.deletedAt ?? g.deletedAt ?? null,
-      });
+      goalMap.set(g.id, { ...prev, deletedAt: prev.deletedAt ?? g.deletedAt ?? null });
     }
   }
 
   const mergedCompletions: DailyCompletionMap = {};
-  const allDates = new Set([
-    ...Object.keys(remote.completions),
-    ...Object.keys(local.completions),
-  ]);
+  const allDates = new Set([...Object.keys(remote.completions), ...Object.keys(local.completions)]);
   for (const dateKey of allDates) {
     const rDay = remote.completions[dateKey] ?? {};
     const lDay = local.completions[dateKey] ?? {};
@@ -390,6 +397,23 @@ export function mergeDatasets(local: MyDailyDataset, remote: MyDailyDataset): My
       }
     }
     mergedCompletions[dateKey] = combined;
+  }
+
+  const mergedRecords: DailyRoutineRecordMap = {};
+  const rRec = remote.routineRecords ?? {};
+  const lRec = local.routineRecords ?? {};
+  const allRecDates = new Set([...Object.keys(rRec), ...Object.keys(lRec)]);
+  for (const dateKey of allRecDates) {
+    const rd = rRec[dateKey] ?? {};
+    const ld = lRec[dateKey] ?? {};
+    const combined = { ...rd };
+    for (const [rid, entry] of Object.entries(ld)) {
+      const prev = combined[rid];
+      if (!prev || (entry.updatedAt ?? 0) >= (prev.updatedAt ?? 0)) {
+        combined[rid] = entry;
+      }
+    }
+    mergedRecords[dateKey] = combined;
   }
 
   const mergedNotes: Record<string, DailyNote> = { ...remote.notes };
@@ -406,8 +430,11 @@ export function mergeDatasets(local: MyDailyDataset, remote: MyDailyDataset): My
       : normalizeTheme(remote.theme ?? local.theme);
 
   return {
+    areas: Array.from(areaSet),
     routines: Array.from(routineMap.values()).sort((a, b) => a.order - b.order),
     completions: mergedCompletions,
+    routineRecords: mergedRecords,
+    dailyGoals: Array.from(dailyGoalMap.values()),
     notes: mergedNotes,
     goals: Array.from(goalMap.values()),
     theme: chosenTheme,
@@ -450,7 +477,7 @@ export async function loadDataset(): Promise<{ dataset: MyDailyDataset; recovere
       return { dataset: normalizeDataset(idbData) };
     }
   } catch {
-    // Fallback to localStorage
+    // Fallback
   }
 
   try {
@@ -459,7 +486,7 @@ export async function loadDataset(): Promise<{ dataset: MyDailyDataset; recovere
       return { dataset: normalizeDataset(JSON.parse(primaryLs)) };
     }
   } catch {
-    // Ignore parse error
+    // Ignore
   }
 
   for (const key of LEGACY_KEYS) {
@@ -473,7 +500,7 @@ export async function loadDataset(): Promise<{ dataset: MyDailyDataset; recovere
         }
       }
     } catch {
-      // Continue scanning
+      // Continue
     }
   }
 
@@ -486,7 +513,7 @@ export async function saveDataset(dataset: MyDailyDataset): Promise<void> {
   try {
     localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(normalized));
   } catch {
-    // Ignore quota errors
+    // Ignore
   }
 
   try {

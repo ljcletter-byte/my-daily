@@ -1,4 +1,4 @@
-const CACHE_NAME = 'my-daily-v1.0.1';
+const CACHE_NAME = 'my-daily-v1.0.2';
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (event) => {

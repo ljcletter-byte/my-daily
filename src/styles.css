@@ -655,3 +655,48 @@ body {
     font-size: 17px;
   }
 }
+
+/* v1.0.2: Accordion & Inline Edit */
+.area-group-head.clickable {
+  cursor: pointer;
+  user-select: none;
+  margin-bottom: 0;
+}
+.area-group-head.clickable.open {
+  margin-bottom: 8px;
+}
+.area-group-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.collapse-arrow {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+  width: 14px;
+  text-align: center;
+}
+.collapse-arrow.collapsed {
+  transform: rotate(-90deg);
+}
+.edit-card {
+  border: 1px solid var(--accent-primary);
+  background: var(--surface);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  margin-bottom: 8px;
+  display: grid;
+  gap: 8px;
+}
+.edit-card-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent-primary);
+}
+.edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}

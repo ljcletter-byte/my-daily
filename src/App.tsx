@@ -64,6 +64,8 @@ const AREA_PALETTE = [
   { bg: '#ebecee', color: '#454a52' },
 ];
 
+const COLLAPSED_AREAS_KEY = 'my_daily_collapsed_areas_v1';
+
 function getAreaStyle(area: string, areas: string[]): React.CSSProperties {
   const idx = Math.max(0, areas.indexOf(area));
   const p = AREA_PALETTE[idx % AREA_PALETTE.length];
@@ -80,6 +82,19 @@ function getGoalProgress(g: GoalItem): number {
   return Math.max(0, Math.min(100, g.progress ?? 0));
 }
 
+function loadCollapsedAreas(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_AREAS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('today');
   const [selectedDateKey, setSelectedDateKey] = useState<string>(() => getSeoulDateKey());
@@ -92,6 +107,36 @@ export default function App() {
     () => (dataset.areas && dataset.areas.length > 0 ? dataset.areas : DEFAULT_AREAS),
     [dataset.areas]
   );
+
+  // Accordion state (persisted in localStorage)
+  const [collapsedAreas, setCollapsedAreas] = useState<Record<string, boolean>>(() =>
+    loadCollapsedAreas()
+  );
+
+  const toggleAreaCollapse = (areaKey: string) => {
+    setCollapsedAreas((prev) => {
+      const next = { ...prev, [areaKey]: !prev[areaKey] };
+      try {
+        localStorage.setItem(COLLAPSED_AREAS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const setAllAreasCollapsed = (areaNames: string[], collapsed: boolean) => {
+    setCollapsedAreas((prev) => {
+      const next = { ...prev };
+      for (const a of areaNames) next[a] = collapsed;
+      try {
+        localStorage.setItem(COLLAPSED_AREAS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   // Banner & Sync
   const [cloudCfg, setCloudCfg] = useState<CloudConfig>(() => loadCloudConfig());
@@ -106,7 +151,7 @@ export default function App() {
   const [newDailyArea, setNewDailyArea] = useState('기타');
   const [subtaskDrafts, setSubtaskDrafts] = useState<Record<string, string>>({});
 
-  // Goal Management forms
+  // Goal Management add forms
   const [newAreaName, setNewAreaName] = useState('');
   const [newRoutineTitle, setNewRoutineTitle] = useState('');
   const [newRoutineArea, setNewRoutineArea] = useState('영어공부');
@@ -119,6 +164,22 @@ export default function App() {
   const [newGoalDesc, setNewGoalDesc] = useState('');
   const [newGoalStart, setNewGoalStart] = useState(() => getSeoulDateKey());
   const [newGoalEnd, setNewGoalEnd] = useState('2026-12-31');
+
+  // v1.0.2 Inline Edit states: Routine
+  const [editingRoutineId, setEditingRoutineId] = useState<string | null>(null);
+  const [editRoutineTitle, setEditRoutineTitle] = useState('');
+  const [editRoutineArea, setEditRoutineArea] = useState('기타');
+  const [editRoutineUnit, setEditRoutineUnit] = useState<RoutineUnit>('완료');
+  const [editRoutineTarget, setEditRoutineTarget] = useState('1');
+  const [editRoutineDays, setEditRoutineDays] = useState<number[]>([0, 1, 2, 3, 4, 5, 6]);
+
+  // v1.0.2 Inline Edit states: Period Goal
+  const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
+  const [editGoalCategory, setEditGoalCategory] = useState('기타');
+  const [editGoalTitle, setEditGoalTitle] = useState('');
+  const [editGoalDesc, setEditGoalDesc] = useState('');
+  const [editGoalStart, setEditGoalStart] = useState('');
+  const [editGoalEnd, setEditGoalEnd] = useState('');
 
   // Calendar view month
   const [calYear, setCalYear] = useState(() => Number(getSeoulDateKey().slice(0, 4)));
@@ -221,6 +282,17 @@ export default function App() {
     return Array.from(map.entries());
   }, [todayRoutines]);
 
+  const groupedAllRoutines = useMemo(() => {
+    const map = new Map<string, RoutineItem[]>();
+    for (const r of activeRoutines) {
+      const a = r.area || '기타';
+      const list = map.get(a) ?? [];
+      list.push(r);
+      map.set(a, list);
+    }
+    return Array.from(map.entries());
+  }, [activeRoutines]);
+
   const todayDailyGoals = useMemo(
     () =>
       (dataset.dailyGoals ?? []).filter(
@@ -298,6 +370,40 @@ export default function App() {
         },
       },
     });
+  };
+
+  // Actions: Routine Edit
+  const startEditRoutine = (r: RoutineItem) => {
+    setEditingRoutineId(r.id);
+    setEditRoutineTitle(r.title);
+    setEditRoutineArea(r.area || '기타');
+    setEditRoutineUnit(r.unit ?? '완료');
+    setEditRoutineTarget(String(r.target ?? 1));
+    setEditRoutineDays(r.daysOfWeek ? [...r.daysOfWeek] : [0, 1, 2, 3, 4, 5, 6]);
+  };
+
+  const saveEditRoutine = async () => {
+    if (!editingRoutineId) return;
+    const title = editRoutineTitle.trim();
+    if (!title) return;
+    const targetNum = editRoutineUnit === '완료' ? null : Math.max(1, Number(editRoutineTarget) || 1);
+    const days = editRoutineDays.length > 0 ? editRoutineDays : [0, 1, 2, 3, 4, 5, 6];
+    const nextRoutines = dataset.routines.map((r) =>
+      r.id === editingRoutineId
+        ? {
+            ...r,
+            title,
+            area: editRoutineArea || '기타',
+            unit: editRoutineUnit,
+            target: targetNum,
+            daysOfWeek: days,
+            updatedAt: Date.now(),
+          }
+        : r
+    );
+    setEditingRoutineId(null);
+    await commitDataset({ ...dataset, routines: nextRoutines });
+    setStatusBanner(`"${title}" 루틴이 수정되었습니다. (기존 기록 유지)`);
   };
 
   // Actions: Daily Goals
@@ -398,7 +504,39 @@ export default function App() {
     await commitDataset({ ...dataset, goals: nextGoals });
   };
 
-  // Actions: Goal Management tab
+  // Actions: Period Goal Edit
+  const startEditGoal = (g: GoalItem) => {
+    setEditingGoalId(g.id);
+    setEditGoalCategory(g.category || '기타');
+    setEditGoalTitle(g.title);
+    setEditGoalDesc(g.description || '');
+    setEditGoalStart(g.startDate || todayKey);
+    setEditGoalEnd(g.endDate || todayKey);
+  };
+
+  const saveEditGoal = async () => {
+    if (!editingGoalId) return;
+    const title = editGoalTitle.trim();
+    if (!title) return;
+    const nextGoals = dataset.goals.map((g) =>
+      g.id === editingGoalId
+        ? {
+            ...g,
+            category: editGoalCategory || '기타',
+            title,
+            description: editGoalDesc.trim(),
+            startDate: editGoalStart || g.startDate,
+            endDate: editGoalEnd || g.endDate,
+            updatedAt: Date.now(),
+          }
+        : g
+    );
+    setEditingGoalId(null);
+    await commitDataset({ ...dataset, goals: nextGoals });
+    setStatusBanner(`"${title}" 기간 목표가 수정되었습니다. (세부 과제·진행률 유지)`);
+  };
+
+  // Actions: Goal Management tab add
   const handleAddArea = async (e: React.FormEvent) => {
     e.preventDefault();
     const name = newAreaName.trim();
@@ -684,8 +822,36 @@ export default function App() {
               <div className="section-head">
                 <div>
                   <h3 className="section-title">루틴 목표 (영역별)</h3>
-                  <div className="section-sub">수치형 루틴은 오른쪽 칸에서 바로 입력할 수 있습니다</div>
+                  <div className="section-sub">영역 헤더를 눌러 축소/확대할 수 있습니다</div>
                 </div>
+                {groupedTodayRoutines.length > 0 && (
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      onClick={() =>
+                        setAllAreasCollapsed(
+                          groupedTodayRoutines.map(([a]) => a),
+                          false
+                        )
+                      }
+                    >
+                      전체 펼치기
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      onClick={() =>
+                        setAllAreasCollapsed(
+                          groupedTodayRoutines.map(([a]) => a),
+                          true
+                        )
+                      }
+                    >
+                      전체 접기
+                    </button>
+                  </div>
+                )}
               </div>
               {groupedTodayRoutines.length === 0 ? (
                 <div className="section-sub">오늘 요일에 예정된 루틴이 없습니다.</div>
@@ -700,46 +866,62 @@ export default function App() {
                         : 'status-todo';
                   const statusLabel =
                     doneCount === list.length ? '완료' : doneCount > 0 ? '진행 중' : '미완료';
+                  const isCollapsed = Boolean(collapsedAreas[area]);
 
                   return (
                     <div key={area} className="area-group">
-                      <div className="area-group-head">
-                        <span className="area-badge" style={getAreaStyle(area, areas)}>
-                          {area}
-                        </span>
+                      <div
+                        className={`area-group-head clickable ${isCollapsed ? '' : 'open'}`}
+                        onClick={() => toggleAreaCollapse(area)}
+                      >
+                        <div className="area-group-left">
+                          <span className={`collapse-arrow ${isCollapsed ? 'collapsed' : ''}`}>
+                            ▼
+                          </span>
+                          <span className="area-badge" style={getAreaStyle(area, areas)}>
+                            {area}
+                          </span>
+                        </div>
                         <span className={`status-pill ${statusClass}`}>
                           {statusLabel} ({doneCount}/{list.length})
                         </span>
                       </div>
-                      {list.map((r) => {
-                        const done = isRoutineDoneOn(selectedDateKey, r);
-                        const recVal = dayRecords[r.id]?.value ?? (done && r.target ? r.target : 0);
-                        return (
-                          <div key={r.id} className="routine-row">
-                            <div className="routine-check-area" onClick={() => toggleRoutineDone(r)}>
-                              <span className={`check-circle ${done ? 'done' : ''}`}>
-                                {done ? '✓' : ''}
-                              </span>
-                              <span className={`item-title ${done ? 'done' : ''}`}>{r.title}</span>
-                            </div>
-                            {(r.unit ?? '완료') !== '완료' && (
-                              <div className="inline-num-wrap">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  className="inline-num-input"
-                                  value={recVal}
-                                  onChange={(e) => updateRoutineValue(r, e.target.value)}
-                                />
-                                <span>
-                                  {r.target ? `/ ${r.target}` : ''}
-                                  {r.unit}
+                      {!isCollapsed &&
+                        list.map((r) => {
+                          const done = isRoutineDoneOn(selectedDateKey, r);
+                          const recVal =
+                            dayRecords[r.id]?.value ?? (done && r.target ? r.target : 0);
+                          return (
+                            <div key={r.id} className="routine-row">
+                              <div
+                                className="routine-check-area"
+                                onClick={() => toggleRoutineDone(r)}
+                              >
+                                <span className={`check-circle ${done ? 'done' : ''}`}>
+                                  {done ? '✓' : ''}
+                                </span>
+                                <span className={`item-title ${done ? 'done' : ''}`}>
+                                  {r.title}
                                 </span>
                               </div>
-                            )}
-                          </div>
-                        );
-                      })}
+                              {(r.unit ?? '완료') !== '완료' && (
+                                <div className="inline-num-wrap">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    className="inline-num-input"
+                                    value={recVal}
+                                    onChange={(e) => updateRoutineValue(r, e.target.value)}
+                                  />
+                                  <span>
+                                    {r.target ? `/ ${r.target}` : ''}
+                                    {r.unit}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                     </div>
                   );
                 })
@@ -971,10 +1153,42 @@ export default function App() {
             </section>
 
             <section className="card">
-              <h3 className="section-title" style={{ marginBottom: 8 }}>
-                루틴 목표 추가 / 관리
-              </h3>
-              <form onSubmit={handleAddRoutine} style={{ display: 'grid', gap: 8, marginBottom: 12 }}>
+              <div className="section-head">
+                <div>
+                  <h3 className="section-title">루틴 목표 추가 / 수정</h3>
+                  <div className="section-sub">영역 헤더로 축소/확대 · 수정 버튼으로 기존 기록을 유지한 채 변경</div>
+                </div>
+                {groupedAllRoutines.length > 0 && (
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      onClick={() =>
+                        setAllAreasCollapsed(
+                          groupedAllRoutines.map(([a]) => `manage:${a}`),
+                          false
+                        )
+                      }
+                    >
+                      전체 펼치기
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      onClick={() =>
+                        setAllAreasCollapsed(
+                          groupedAllRoutines.map(([a]) => `manage:${a}`),
+                          true
+                        )
+                      }
+                    >
+                      전체 접기
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <form onSubmit={handleAddRoutine} style={{ display: 'grid', gap: 8, marginBottom: 14 }}>
                 <div className="inline-form" style={{ marginTop: 0 }}>
                   <input
                     type="text"
@@ -1041,27 +1255,144 @@ export default function App() {
                 </div>
               </form>
 
-              {activeRoutines.map((r) => (
-                <div key={r.id} className="routine-row">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span className="area-badge" style={getAreaStyle(r.area || '기타', areas)}>
-                      {r.area || '기타'}
-                    </span>
-                    <span className="item-title">{r.title}</span>
-                    <span className="section-sub">
-                      {(r.unit ?? '완료') === '완료' ? '완료 체크' : `${r.target ?? 0}${r.unit}`}
-                    </span>
+              {groupedAllRoutines.map(([area, list]) => {
+                const manageKey = `manage:${area}`;
+                const isCollapsed = Boolean(collapsedAreas[manageKey]);
+                return (
+                  <div key={area} className="area-group">
+                    <div
+                      className={`area-group-head clickable ${isCollapsed ? '' : 'open'}`}
+                      onClick={() => toggleAreaCollapse(manageKey)}
+                    >
+                      <div className="area-group-left">
+                        <span className={`collapse-arrow ${isCollapsed ? 'collapsed' : ''}`}>▼</span>
+                        <span className="area-badge" style={getAreaStyle(area, areas)}>
+                          {area}
+                        </span>
+                      </div>
+                      <span className="status-pill status-todo">{list.length}개</span>
+                    </div>
+
+                    {!isCollapsed &&
+                      list.map((r) =>
+                        editingRoutineId === r.id ? (
+                          <div key={r.id} className="edit-card">
+                            <div className="edit-card-title">루틴 수정 중</div>
+                            <div className="inline-form" style={{ marginTop: 0 }}>
+                              <input
+                                type="text"
+                                className="text-input"
+                                value={editRoutineTitle}
+                                onChange={(e) => setEditRoutineTitle(e.target.value)}
+                              />
+                              <select
+                                className="select-input"
+                                value={editRoutineArea}
+                                onChange={(e) => setEditRoutineArea(e.target.value)}
+                              >
+                                {areas.map((a) => (
+                                  <option key={a} value={a}>
+                                    {a}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="inline-form" style={{ marginTop: 0 }}>
+                              <select
+                                className="select-input"
+                                value={editRoutineUnit}
+                                onChange={(e) =>
+                                  setEditRoutineUnit(e.target.value as RoutineUnit)
+                                }
+                              >
+                                <option value="분">분</option>
+                                <option value="회">회</option>
+                                <option value="완료">완료 체크</option>
+                              </select>
+                              {editRoutineUnit !== '완료' && (
+                                <input
+                                  type="number"
+                                  className="text-input"
+                                  value={editRoutineTarget}
+                                  onChange={(e) => setEditRoutineTarget(e.target.value)}
+                                />
+                              )}
+                            </div>
+                            <div className="chip-row">
+                              {WEEKDAYS.map((wd, idx) => {
+                                const active = editRoutineDays.includes(idx);
+                                return (
+                                  <button
+                                    key={wd}
+                                    type="button"
+                                    className={`chip-btn ${active ? 'active' : ''}`}
+                                    onClick={() =>
+                                      setEditRoutineDays(
+                                        active
+                                          ? editRoutineDays.filter((d) => d !== idx)
+                                          : [...editRoutineDays, idx].sort((a, b) => a - b)
+                                      )
+                                    }
+                                  >
+                                    {wd}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <div className="edit-actions">
+                              <button
+                                type="button"
+                                className="secondary-btn"
+                                onClick={() => setEditingRoutineId(null)}
+                              >
+                                취소
+                              </button>
+                              <button
+                                type="button"
+                                className="primary-btn"
+                                onClick={() => void saveEditRoutine()}
+                              >
+                                저장
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div key={r.id} className="routine-row">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <span className="item-title">{r.title}</span>
+                              <span className="section-sub">
+                                {(r.unit ?? '완료') === '완료'
+                                  ? '완료 체크'
+                                  : `${r.target ?? 0}${r.unit}`}
+                              </span>
+                            </div>
+                            <div style={{ display: 'flex', gap: 4 }}>
+                              <button
+                                type="button"
+                                className="secondary-btn"
+                                onClick={() => startEditRoutine(r)}
+                              >
+                                수정
+                              </button>
+                              <button
+                                type="button"
+                                className="ghost-btn"
+                                onClick={() => deleteRoutine(r.id)}
+                              >
+                                삭제
+                              </button>
+                            </div>
+                          </div>
+                        )
+                      )}
                   </div>
-                  <button type="button" className="ghost-btn" onClick={() => deleteRoutine(r.id)}>
-                    삭제
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </section>
 
             <section className="card">
               <h3 className="section-title" style={{ marginBottom: 8 }}>
-                기간 목표 등록
+                기간 목표 등록 / 수정
               </h3>
               <form onSubmit={handleAddPeriodGoal} style={{ display: 'grid', gap: 8, marginBottom: 12 }}>
                 <div className="inline-form" style={{ marginTop: 0 }}>
@@ -1109,22 +1440,97 @@ export default function App() {
                   </button>
                 </div>
               </form>
-              {activeGoals.map((g) => (
-                <div key={g.id} className="routine-row">
-                  <div>
-                    <span className="area-badge" style={getAreaStyle(g.category, areas)}>
-                      {g.category}
-                    </span>{' '}
-                    <span className="item-title">{g.title}</span>
-                    <div className="section-sub">
-                      {g.startDate} ~ {g.endDate} ({getGoalProgress(g)}%)
+              {activeGoals.map((g) =>
+                editingGoalId === g.id ? (
+                  <div key={g.id} className="edit-card">
+                    <div className="edit-card-title">기간 목표 수정 중 (진행률·세부 과제 유지)</div>
+                    <div className="inline-form" style={{ marginTop: 0 }}>
+                      <select
+                        className="select-input"
+                        value={editGoalCategory}
+                        onChange={(e) => setEditGoalCategory(e.target.value)}
+                      >
+                        {areas.map((a) => (
+                          <option key={a} value={a}>
+                            {a}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        className="text-input"
+                        value={editGoalTitle}
+                        onChange={(e) => setEditGoalTitle(e.target.value)}
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      className="text-input"
+                      placeholder="간단한 설명 (선택)"
+                      value={editGoalDesc}
+                      onChange={(e) => setEditGoalDesc(e.target.value)}
+                    />
+                    <div className="inline-form" style={{ marginTop: 0 }}>
+                      <input
+                        type="date"
+                        className="text-input"
+                        value={editGoalStart}
+                        onChange={(e) => setEditGoalStart(e.target.value)}
+                      />
+                      <input
+                        type="date"
+                        className="text-input"
+                        value={editGoalEnd}
+                        onChange={(e) => setEditGoalEnd(e.target.value)}
+                      />
+                    </div>
+                    <div className="edit-actions">
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={() => setEditingGoalId(null)}
+                      >
+                        취소
+                      </button>
+                      <button
+                        type="button"
+                        className="primary-btn"
+                        onClick={() => void saveEditGoal()}
+                      >
+                        저장
+                      </button>
                     </div>
                   </div>
-                  <button type="button" className="ghost-btn" onClick={() => deleteGoal(g.id)}>
-                    삭제
-                  </button>
-                </div>
-              ))}
+                ) : (
+                  <div key={g.id} className="routine-row">
+                    <div>
+                      <span className="area-badge" style={getAreaStyle(g.category, areas)}>
+                        {g.category}
+                      </span>{' '}
+                      <span className="item-title">{g.title}</span>
+                      <div className="section-sub">
+                        {g.startDate} ~ {g.endDate} ({getGoalProgress(g)}%)
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={() => startEditGoal(g)}
+                      >
+                        수정
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        onClick={() => deleteGoal(g.id)}
+                      >
+                        삭제
+                      </button>
+                    </div>
+                  </div>
+                )
+              )}
             </section>
           </>
         )}
@@ -1244,7 +1650,7 @@ export default function App() {
                   <button
                     key={t.id}
                     type="button"
-                    className={`routine-row ${currentTheme === t.id ? '' : ''}`}
+                    className="routine-row"
                     style={{
                       cursor: 'pointer',
                       borderColor: currentTheme === t.id ? 'var(--accent-primary)' : 'var(--border)',

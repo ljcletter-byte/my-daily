@@ -46,6 +46,7 @@ export interface DailyGoalItem {
   title: string;
   area: string;
   status: DailyGoalStatus;
+  completedAt?: string; // 예: "07:40" (신규 완료 항목부터 기록, 기존 항목은 '-')
   carriedFrom?: string;
   createdAt: number;
   updatedAt: number;

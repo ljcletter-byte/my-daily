@@ -65,6 +65,24 @@ const AREA_PALETTE = [
 ];
 
 const COLLAPSED_AREAS_KEY = 'my_daily_collapsed_areas_v1';
+const MEMO_STORAGE_KEY = 'my_daily_v103_memo_board';
+
+type CalendarViewMode = 'closed' | 'day' | 'week' | 'month';
+type CalendarFilterMode = 'all' | 'goals' | 'notes';
+
+interface MemoCard {
+  id: string;
+  body: string;
+  pinned: boolean;
+  updatedAt: string;
+}
+
+function getCurrentTimeHHMM(): string {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
 
 function getAreaStyle(area: string, areas: string[]): React.CSSProperties {
   const idx = Math.max(0, areas.indexOf(area));
@@ -93,6 +111,17 @@ function loadCollapsedAreas(): Record<string, boolean> {
     // ignore
   }
   return {};
+}
+
+function loadMemoCards(): MemoCard[] {
+  try {
+    const raw = localStorage.getItem(MEMO_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
 
 export default function App() {
@@ -138,6 +167,48 @@ export default function App() {
     });
   };
 
+  // v1.0.3 Calendar records & Memo Board states
+  const [calendarViewMode, setCalendarViewMode] = useState<CalendarViewMode>('closed');
+  const [calendarFilterMode, setCalendarFilterMode] = useState<CalendarFilterMode>('all');
+  const [memoBoardOpen, setMemoBoardOpen] = useState(true);
+  const [memoInput, setMemoInput] = useState('');
+  const [memoCards, setMemoCards] = useState<MemoCard[]>(() => loadMemoCards());
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(MEMO_STORAGE_KEY, JSON.stringify(memoCards));
+    } catch {
+      // ignore
+    }
+  }, [memoCards]);
+
+  const handleAddMemo = (e: React.FormEvent) => {
+    e.preventDefault();
+    const body = memoInput.trim();
+    if (!body) return;
+    const now = new Date();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
+    setMemoCards((prev) => [
+      { id: `m-${Date.now()}`, body, pinned: false, updatedAt: `${mm}.${dd}` },
+      ...prev,
+    ]);
+    setMemoInput('');
+  };
+
+  const toggleMemoPin = (id: string) => {
+    setMemoCards((prev) => prev.map((m) => (m.id === id ? { ...m, pinned: !m.pinned } : m)));
+  };
+
+  const removeMemo = (id: string) => {
+    setMemoCards((prev) => prev.filter((m) => m.id !== id));
+  };
+
+  const sortedMemoCards = useMemo(
+    () => [...memoCards].sort((a, b) => Number(b.pinned) - Number(a.pinned)),
+    [memoCards]
+  );
+
   // Banner & Sync
   const [cloudCfg, setCloudCfg] = useState<CloudConfig>(() => loadCloudConfig());
   const [syncing, setSyncing] = useState(false);
@@ -165,7 +236,7 @@ export default function App() {
   const [newGoalStart, setNewGoalStart] = useState(() => getSeoulDateKey());
   const [newGoalEnd, setNewGoalEnd] = useState('2026-12-31');
 
-  // v1.0.2 Inline Edit states: Routine
+  // Inline Edit states: Routine
   const [editingRoutineId, setEditingRoutineId] = useState<string | null>(null);
   const [editRoutineTitle, setEditRoutineTitle] = useState('');
   const [editRoutineArea, setEditRoutineArea] = useState('기타');
@@ -173,7 +244,7 @@ export default function App() {
   const [editRoutineTarget, setEditRoutineTarget] = useState('1');
   const [editRoutineDays, setEditRoutineDays] = useState<number[]>([0, 1, 2, 3, 4, 5, 6]);
 
-  // v1.0.2 Inline Edit states: Period Goal
+  // Inline Edit states: Period Goal
   const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
   const [editGoalCategory, setEditGoalCategory] = useState('기타');
   const [editGoalTitle, setEditGoalTitle] = useState('');
@@ -434,7 +505,12 @@ export default function App() {
     const next = (dataset.dailyGoals ?? []).map((g) => {
       if (g.id !== id) return g;
       const nextStatus = order[(order.indexOf(g.status) + 1) % order.length];
-      return { ...g, status: nextStatus, updatedAt: Date.now() };
+      return {
+        ...g,
+        status: nextStatus,
+        completedAt: nextStatus === 'done' ? getCurrentTimeHHMM() : undefined,
+        updatedAt: Date.now(),
+      };
     });
     await commitDataset({ ...dataset, dailyGoals: next });
   };
@@ -683,6 +759,45 @@ export default function App() {
     }
     return cells;
   }, [calYear, calMonth, activeRoutines, dataset.completions, dataset.routineRecords]);
+
+  // Calendar record summaries (day / week / month)
+  const calendarDateKeys = useMemo(() => {
+    if (calendarViewMode === 'day') return [selectedDateKey];
+    if (calendarViewMode === 'week') {
+      const wd = getWeekdayIndex(selectedDateKey);
+      return Array.from({ length: 7 }, (_, i) => addDaysToDateKey(selectedDateKey, i - wd));
+    }
+    if (calendarViewMode === 'month') {
+      const prefix = `${calYear}-${String(calMonth).padStart(2, '0')}`;
+      const daysInMonth = new Date(Date.UTC(calYear, calMonth, 0, 12, 0, 0)).getUTCDate();
+      return Array.from({ length: daysInMonth }, (_, i) => `${prefix}-${String(i + 1).padStart(2, '0')}`);
+    }
+    return [selectedDateKey];
+  }, [calendarViewMode, selectedDateKey, calYear, calMonth]);
+
+  const calendarCompletedGoals = useMemo(() => {
+    const keySet = new Set(calendarDateKeys);
+    return (dataset.dailyGoals ?? [])
+      .filter((g) => !g.deletedAt && g.status === 'done' && keySet.has(g.dateKey))
+      .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  }, [dataset.dailyGoals, calendarDateKeys]);
+
+  const calendarNotes = useMemo(() => {
+    return calendarDateKeys
+      .map((dk) => dataset.notes[dk])
+      .filter((n): n is DailyNote => Boolean(n && (n.reflection?.trim() || n.quickNote?.trim())))
+      .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  }, [dataset.notes, calendarDateKeys]);
+
+  const selectedDayDoneCount = useMemo(
+    () => (dataset.dailyGoals ?? []).filter((g) => !g.deletedAt && g.status === 'done' && g.dateKey === selectedDateKey).length,
+    [dataset.dailyGoals, selectedDateKey]
+  );
+
+  const selectedDayHasNote = useMemo(() => {
+    const n = dataset.notes[selectedDateKey];
+    return Boolean(n && (n.reflection?.trim() || n.quickNote?.trim()));
+  }, [dataset.notes, selectedDateKey]);
 
   // Weekly stats (last 7 days)
   const weeklyStats = useMemo(() => {
@@ -956,6 +1071,11 @@ export default function App() {
                     <span className="area-badge" style={getAreaStyle(g.area, areas)}>
                       {g.area}
                     </span>
+                    {g.status === 'done' && g.completedAt && (
+                      <span className="section-sub" style={{ marginLeft: 4 }}>
+                        {g.completedAt}
+                      </span>
+                    )}
                   </div>
                   <div style={{ display: 'flex', gap: 4 }}>
                     <button
@@ -1535,85 +1655,317 @@ export default function App() {
           </>
         )}
 
-        {/* 3. 달력 기록 */}
+        {/* 3. 달력 기록 (v1.0.3: 일/주/월 추림 패널 + 메모 보드판) */}
         {activeTab === 'calendar' && (
-          <section className="card">
-            <div className="section-head">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  onClick={() => {
-                    if (calMonth === 1) {
-                      setCalYear(calYear - 1);
-                      setCalMonth(12);
-                    } else {
-                      setCalMonth(calMonth - 1);
-                    }
-                  }}
-                >
-                  ‹
-                </button>
-                <h3 className="section-title">
-                  {calYear}년 {calMonth}월
-                </h3>
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  onClick={() => {
-                    if (calMonth === 12) {
-                      setCalYear(calYear + 1);
-                      setCalMonth(1);
-                    } else {
-                      setCalMonth(calMonth + 1);
-                    }
-                  }}
-                >
-                  ›
-                </button>
-              </div>
-              <button
-                type="button"
-                className="secondary-btn"
-                onClick={() => {
-                  setSelectedDateKey(todayKey);
-                  setCalYear(Number(todayKey.slice(0, 4)));
-                  setCalMonth(Number(todayKey.slice(5, 7)));
-                }}
-              >
-                오늘로 이동
-              </button>
-            </div>
-            <div className="calendar-grid">
-              {WEEKDAYS.map((wd) => (
-                <div key={wd} className="cal-head">
-                  {wd}
-                </div>
-              ))}
-              {calendarCells.map((cell, idx) =>
-                cell ? (
-                  <div
-                    key={cell.dateKey}
-                    className={`cal-cell ${cell.dateKey === selectedDateKey ? 'selected' : ''}`}
+          <>
+            <section className="card">
+              <div className="section-head">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="secondary-btn"
                     onClick={() => {
-                      setSelectedDateKey(cell.dateKey);
-                      setActiveTab('today');
+                      if (calMonth === 1) {
+                        setCalYear(calYear - 1);
+                        setCalMonth(12);
+                      } else {
+                        setCalMonth(calMonth - 1);
+                      }
                     }}
                   >
-                    <div className="cal-day-num">{cell.day}</div>
-                    <div>
-                      <div className="progress-track" style={{ height: 4, margin: '4px 0 2px' }}>
-                        <div className="progress-fill" style={{ width: `${cell.pct}%` }} />
-                      </div>
-                      <div className="cal-pct">{cell.pct}%</div>
-                    </div>
+                    ‹
+                  </button>
+                  <h3 className="section-title">
+                    {calYear}년 {calMonth}월
+                  </h3>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={() => {
+                      if (calMonth === 12) {
+                        setCalYear(calYear + 1);
+                        setCalMonth(1);
+                      } else {
+                        setCalMonth(calMonth + 1);
+                      }
+                    }}
+                  >
+                    ›
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => {
+                    setSelectedDateKey(todayKey);
+                    setCalYear(Number(todayKey.slice(0, 4)));
+                    setCalMonth(Number(todayKey.slice(5, 7)));
+                  }}
+                >
+                  오늘로 이동
+                </button>
+              </div>
+              <div className="calendar-grid">
+                {WEEKDAYS.map((wd) => (
+                  <div key={wd} className="cal-head">
+                    {wd}
                   </div>
-                ) : (
-                  <div key={`empty-${idx}`} className="cal-cell empty" />
-                )
+                ))}
+                {calendarCells.map((cell, idx) =>
+                  cell ? (
+                    <div
+                      key={cell.dateKey}
+                      className={`cal-cell ${cell.dateKey === selectedDateKey ? 'selected' : ''}`}
+                      onClick={() => setSelectedDateKey(cell.dateKey)}
+                      onDoubleClick={() => {
+                        setSelectedDateKey(cell.dateKey);
+                        setActiveTab('today');
+                      }}
+                    >
+                      <div className="cal-day-num">{cell.day}</div>
+                      <div>
+                        <div className="progress-track" style={{ height: 4, margin: '4px 0 2px' }}>
+                          <div className="progress-fill" style={{ width: `${cell.pct}%` }} />
+                        </div>
+                        <div className="cal-pct">{cell.pct}%</div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div key={`empty-${idx}`} className="cal-cell empty" />
+                  )
+                )}
+              </div>
+
+              {/* v1.0.3 일/주/월 보기 전환 */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  marginTop: 14,
+                  paddingTop: 12,
+                  borderTop: '1px solid var(--border)',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div className="chip-row">
+                  {(
+                    [
+                      ['closed', '닫기'],
+                      ['day', '일'],
+                      ['week', '주'],
+                      ['month', '월'],
+                    ] as [CalendarViewMode, string][]
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`chip-btn ${calendarViewMode === mode ? 'active' : ''}`}
+                      onClick={() => setCalendarViewMode(mode)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <span className="section-sub">{formatSeoulDisplayDate(selectedDateKey)}</span>
+              </div>
+
+              {calendarViewMode === 'closed' ? (
+                <div
+                  className="routine-row"
+                  style={{ marginTop: 10, cursor: 'pointer' }}
+                  onClick={() => setCalendarViewMode('day')}
+                >
+                  <span style={{ fontSize: 13 }}>
+                    {selectedDateKey === todayKey ? '오늘 기록' : selectedDateKey}: 완료{' '}
+                    {selectedDayDoneCount}건 · 노트 {selectedDayHasNote ? 1 : 0}건
+                  </span>
+                  <span className="status-pill status-done">펼쳐보기</span>
+                </div>
+              ) : (
+                <div style={{ marginTop: 12 }}>
+                  <div className="chip-row" style={{ marginBottom: 10 }}>
+                    {(
+                      [
+                        ['all', '전체'],
+                        ['goals', '일일 목표 완료 기록'],
+                        ['notes', '데일리 노트'],
+                      ] as [CalendarFilterMode, string][]
+                    ).map(([f, label]) => (
+                      <button
+                        key={f}
+                        type="button"
+                        className={`chip-btn ${calendarFilterMode === f ? 'active' : ''}`}
+                        onClick={() => setCalendarFilterMode(f)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {(calendarFilterMode === 'all' || calendarFilterMode === 'goals') && (
+                    <div className="area-group" style={{ marginBottom: 10 }}>
+                      <div className="area-group-head">
+                        <span style={{ fontSize: 13, fontWeight: 700 }}>
+                          일일 목표 완료 기록 ({calendarCompletedGoals.length}건)
+                        </span>
+                      </div>
+                      {calendarCompletedGoals.length === 0 ? (
+                        <div className="section-sub">해당 기간에 완료된 일일 목표가 없습니다.</div>
+                      ) : (
+                        calendarCompletedGoals.map((g) => (
+                          <div key={g.id} className="routine-row">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <span className="status-pill status-done">완료</span>
+                              <span className="item-title">{g.title}</span>
+                              <span className="area-badge" style={getAreaStyle(g.area, areas)}>
+                                {g.area}
+                              </span>
+                            </div>
+                            <span className="section-sub">
+                              {g.dateKey} · {g.completedAt || '-'}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+
+                  {(calendarFilterMode === 'all' || calendarFilterMode === 'notes') && (
+                    <div className="area-group">
+                      <div className="area-group-head">
+                        <span style={{ fontSize: 13, fontWeight: 700 }}>
+                          데일리 노트 ({calendarNotes.length}건)
+                        </span>
+                      </div>
+                      {calendarNotes.length === 0 ? (
+                        <div className="section-sub">해당 기간에 작성된 데일리 노트가 없습니다.</div>
+                      ) : (
+                        calendarNotes.map((n) => (
+                          <div key={n.dateKey} className="routine-row" style={{ display: 'block' }}>
+                            <div
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                marginBottom: 4,
+                              }}
+                            >
+                              <strong style={{ fontSize: 13 }}>{n.dateKey}</strong>
+                              <span className="status-pill status-doing">{n.mood}</span>
+                            </div>
+                            <div style={{ fontSize: 13, whiteSpace: 'pre-line' }}>
+                              {n.reflection || n.quickNote}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
               )}
-            </div>
-          </section>
+            </section>
+
+            {/* v1.0.3 메모 보드판 (기기별 localStorage 저장) */}
+            <section className="card">
+              <div
+                className="section-head"
+                style={{ cursor: 'pointer', marginBottom: memoBoardOpen ? 10 : 0 }}
+                onClick={() => setMemoBoardOpen((v) => !v)}
+              >
+                <div>
+                  <h3 className="section-title">메모 보드판</h3>
+                  <div className="section-sub">이 기기에만 저장되는 간단 메모</div>
+                </div>
+                <span className="status-pill status-todo">
+                  {memoCards.length}장 {memoBoardOpen ? '▲' : '▼'}
+                </span>
+              </div>
+
+              {memoBoardOpen && (
+                <div>
+                  <form className="inline-form" onSubmit={handleAddMemo} style={{ marginTop: 0, marginBottom: 12 }}>
+                    <textarea
+                      className="text-area"
+                      rows={2}
+                      placeholder="간단하게 메모를 적어 보드에 붙여 두세요..."
+                      value={memoInput}
+                      onChange={(e) => setMemoInput(e.target.value)}
+                      style={{ flex: 1 }}
+                    />
+                    <button type="submit" className="primary-btn">
+                      붙이기
+                    </button>
+                  </form>
+
+                  {sortedMemoCards.length === 0 ? (
+                    <div className="section-sub" style={{ textAlign: 'center', padding: '12px 0' }}>
+                      아직 붙여 둔 메모가 없습니다.
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+                        gap: 10,
+                      }}
+                    >
+                      {sortedMemoCards.map((card) => (
+                        <article
+                          key={card.id}
+                          style={{
+                            border: '1px solid var(--border)',
+                            borderRadius: 12,
+                            padding: 12,
+                            background: 'var(--bg)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                            <p style={{ margin: 0, fontSize: 13, whiteSpace: 'pre-line', flex: 1 }}>
+                              {card.body}
+                            </p>
+                            <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
+                              <button
+                                type="button"
+                                className="ghost-btn"
+                                onClick={() => toggleMemoPin(card.id)}
+                                title={card.pinned ? '고정 해제' : '상단 고정'}
+                              >
+                                {card.pinned ? '📌' : '📍'}
+                              </button>
+                              <button
+                                type="button"
+                                className="ghost-btn"
+                                onClick={() => removeMemo(card.id)}
+                                title="삭제"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          </div>
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              fontSize: 11,
+                              color: 'var(--text-muted)',
+                            }}
+                          >
+                            <span>{card.pinned ? '고정됨' : '메모'}</span>
+                            <span>{card.updatedAt}</span>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          </>
         )}
 
         {/* 4. 통계 분석 */}
